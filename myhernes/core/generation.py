@@ -1,0 +1,72 @@
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+
+from myhernes.session import create_session
+from myhernes.providers.base import ChatProvider
+from myhernes.tools.registry import ToolRegistry
+
+MAX_STEPS = 10
+
+
+def text_of(content) -> str:
+    """content can be a str or a list of blocks."""
+    if isinstance(content, str):
+        return content
+    return "".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
+
+
+class Conversation:
+    def __init__(self, provider: ChatProvider, tools: ToolRegistry):
+        self.provider = provider
+        self.tools = tools
+
+    def _generate(self, messages) -> AIMessage:
+        """One model call. Streams text to the screen, returns the complete message."""
+        full: AIMessageChunk | None = None
+
+        for chunk in self.provider.stream(messages, tools=self.tools.all()):
+            text = text_of(chunk.content)
+            if text:
+                print(text, end="", flush=True)
+            full = chunk if full is None else full + chunk      # merges text AND tool calls
+
+        if full is None:
+            raise RuntimeError("Model returned no output")
+
+        return AIMessage(content=text_of(full.content), tool_calls=full.tool_calls)
+
+    def run(self):
+        session = create_session()
+        while True:
+            
+            user_input = input("\nYou: ")
+            if user_input.lower() in ["exit", "quit"]:
+                break
+
+            checkpoint = len(session.messages)
+            session.messages.append(HumanMessage(content=user_input))
+
+            try:
+                print("Assistant: ", end="", flush=True)
+
+                for _ in range(MAX_STEPS):
+                    ai = self._generate(session.messages)
+                    session.messages.append(ai)
+
+                    if not ai.tool_calls:          # final answer, stop looping
+                        break
+
+                    for call in ai.tool_calls:
+                        print(f"\n[tool: {call['name']} {call['args']}]")
+                        result = self.tools.execute(call)      # returns a ToolMessage
+                        session.messages.append(result)
+                        print(result.content)
+                    # loop again: the model now sees the tool results
+                else:
+                    print("\n[stopped: too many tool steps]")
+
+                session.save_session()
+                print()
+
+            except Exception as e:
+                del session.messages[checkpoint:]    # undo the broken turn
+                print("\nError:", e)

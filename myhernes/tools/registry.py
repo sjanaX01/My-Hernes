@@ -1,0 +1,27 @@
+from langchain_core.messages import ToolMessage
+from langchain_core.tools import BaseTool
+
+
+class ToolRegistry:
+    def __init__(self, tools: list[BaseTool] | None = None):
+        self._tools: dict[str, BaseTool] = {}
+        for t in tools or []:
+            self.add(t)
+
+    def add(self, tool: BaseTool) -> None:
+        self._tools[tool.name] = tool
+
+    def all(self) -> list[BaseTool]:
+        return list(self._tools.values())
+
+    def execute(self, call: dict) -> ToolMessage:
+        """Run one tool call from an AIMessage.tool_calls entry. Never raises."""
+        tool = self._tools.get(call["name"])
+        if tool is None:
+            content = f"Error: unknown tool '{call['name']}'"
+        else:
+            try:
+                content = str(tool.invoke(call["args"]))
+            except Exception as e:
+                content = f"Error running {call['name']}: {e}"
+        return ToolMessage(content=content, tool_call_id=call["id"], name=call["name"])
