@@ -10,6 +10,9 @@ from config import Settings as st
 from myhernes.tools.utils import registry
 from langchain_core.tools.base import ArgsSchema
 
+import logging
+log = logging.getLogger(__name__)
+
 def ask_user(command: str) -> bool:
     return input(f"\nRun `{command}`? [y/N] ").strip().lower() == "y"
 

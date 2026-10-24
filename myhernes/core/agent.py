@@ -1,11 +1,17 @@
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 
-from src.myhernes.session import create_session
-from src.myhernes.provider import ChatProvider
-from src.myhernes.tools.utils.registry import ToolRegistry
+from myhernes.session import create_session
+from myhernes.provider import ChatProvider
+from myhernes.tools.utils.registry import ToolRegistry
+
+import logging
+log = logging.getLogger(__name__)
 
 MAX_STEPS = 1000
 
+def _short(obj, n=200) -> str:
+    s = str(obj)
+    return s if len(s) <= n else s[:n] + f"...(+{len(s) - n})"
 
 def text_of(content) -> str:
     """content can be a str or a list of blocks."""
@@ -28,7 +34,7 @@ class AIAgent:
             if text:
                 print(text, end="", flush=True)
             full = chunk if full is None else full + chunk      # merges text AND tool calls
-
+            log.debug("usage: %s", getattr(full, "usage_metadata", None))
         if full is None:
             raise RuntimeError("Model returned no output")
 
@@ -56,8 +62,9 @@ class AIAgent:
                         break
 
                     for call in ai.tool_calls:
-                        print(f"\n[tool: {call['name']} {call['args']}]")
+                        log.info("tool call: %s args=%s", call["name"], _short(call["args"]))
                         result = self.tools.execute(call)      # returns a ToolMessage
+                        log.info("tool result: %s -> %s", call["name"], _short(result.content))
                         session.messages.append(result)
                         print(result.content)
                     # loop again: the model now sees the tool results
@@ -68,5 +75,6 @@ class AIAgent:
                 print()
 
             except Exception as e:
+                log.exception("turn failed, rolling back %d messages", len(session.messages) - checkpoint)
                 del session.messages[checkpoint:]    # undo the broken turn
-                print("\nError:", e)
+                raise

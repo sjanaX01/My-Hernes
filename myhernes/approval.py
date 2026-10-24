@@ -2,6 +2,9 @@
 import re
 from typing import Callable
 
+import logging
+log = logging.getLogger(__name__)
+
 # Always ask, even in "auto" mode.
 DANGEROUS = [re.compile(p) for p in (
     r"\brm\s+(-\w+\s+)*-\w*[rf]\w*\s+(/|~|\*|\.\s*$)",

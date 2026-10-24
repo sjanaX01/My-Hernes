@@ -9,6 +9,8 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
+import logging
+log = logging.getLogger(__name__)
 
 @dataclass
 class ShellResult:
@@ -90,6 +92,8 @@ class PersistentShell(Shell):
 
 
     def run(self, command: str, timeout: int = 30) -> ShellResult:
+        log.info("shell run: %s (timeout=%ds)", _short(command), timeout)
+
         with self._lock:
             if self._proc.poll() is not None:
                 self._start()

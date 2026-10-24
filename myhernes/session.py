@@ -3,7 +3,10 @@ import os
 import uuid
 from langchain_core.messages import BaseMessage, SystemMessage, HumanMessage, messages_to_dict, messages_from_dict
 import json
-    
+
+import logging
+log = logging.getLogger(__name__)
+   
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 

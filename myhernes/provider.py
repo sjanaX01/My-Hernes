@@ -6,6 +6,8 @@ from langchain.chat_models import BaseChatModel
 from langchain.chat_models import BaseChatModel, init_chat_model
 from langchain_core.runnables import Runnable
 
+import logging
+log = logging.getLogger(__name__)
 
 class ChatProvider(ABC):
     def __init__(self,provider:str, model_name: str, api_key: str) -> None:

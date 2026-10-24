@@ -1,5 +1,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+import logging
+log = logging.getLogger(__name__)
 
 @dataclass
 class SearchHit:

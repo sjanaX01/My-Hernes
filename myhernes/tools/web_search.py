@@ -5,6 +5,9 @@ from myhernes.tools.utils import registry
 from myhernes.tools.utils.search_backend import DuckDuckGoBackend
 from langchain_core.tools.base import ArgsSchema
 
+import logging
+log = logging.getLogger(__name__)
+
 # Tool input schema
 class WebSearchInput(BaseModel):
     query: str=  Field(description="Search query. keep it sort and specific")
