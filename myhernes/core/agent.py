@@ -1,10 +1,10 @@
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 
-from myhernes.session import create_session
-from myhernes.providers.base import ChatProvider
-from myhernes.tools.registry import ToolRegistry
+from src.myhernes.session import create_session
+from src.myhernes.provider import ChatProvider
+from src.myhernes.tools.utils.registry import ToolRegistry
 
-MAX_STEPS = 10
+MAX_STEPS = 1000
 
 
 def text_of(content) -> str:
@@ -14,7 +14,7 @@ def text_of(content) -> str:
     return "".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
 
 
-class Conversation:
+class AIAgent:
     def __init__(self, provider: ChatProvider, tools: ToolRegistry):
         self.provider = provider
         self.tools = tools

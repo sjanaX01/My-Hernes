@@ -1,9 +1,16 @@
 from dataclasses import dataclass
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
 
 @dataclass
 class Settings:
-    provider: str = "openrouter"
-    model: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
+    provider: str = "google_genai"
+    model: str = "gemini-3.5-flash-lite"
     sessions_dir: str = "./sessions"
-    max_steps: int = 10          # max model<->tool round trips per user message
-    system_prompt: str = "You are a helpful assistant with access to a terminal."
+    effort: str = "medium"  # Options: "low", "medium", "high"
+    approval: str = "auto"
+    api_key: str = os.getenv("GOOGLE_API_KEY") 
+    
+    

@@ -1,10 +1,23 @@
 # tools/terminal.py
-from typing import Any, Callable, Optional, Type
+from typing import Any, Callable, Optional, Type, Annotated
 from pydantic import BaseModel, Field
 from langchain_core.tools import BaseTool
-from .shell import Shell, truncate
+from .utils.shell import Shell, truncate
+from myhernes.approval import Approver
+from myhernes.tools.utils.shell import create_shell
+import atexit
+from config import Settings as st
+from myhernes.tools.utils import registry
+from langchain_core.tools.base import ArgsSchema
 
+def ask_user(command: str) -> bool:
+    return input(f"\nRun `{command}`? [y/N] ").strip().lower() == "y"
 
+# Tools Section
+shell = create_shell()
+atexit.register(shell.close)
+
+# Tool schema 
 class TerminalInput(BaseModel):
     command: str = Field(description="Shell command to run (bash). Must be non-interactive.")
     timeout: int = Field(default=30, ge=1, le=600, description="Timeout in seconds")
@@ -19,10 +32,10 @@ class TerminalTool(BaseTool):
         "no prompts, no `less`). Use flags like `-y`. For long-running servers, run "
         "them in the background with `&` and redirect output to a file."
     )
-    args_schema: Type[BaseModel] = TerminalInput
+    args_schema: ArgsSchema | None = TerminalInput
 
-    shell: Any                                            # a Shell instance
-    approver: Optional[Callable[[str], bool]] = None
+    shell: Any = shell                                     # a Shell instance
+    approver: Optional[Callable[[str], bool]] = Approver(ask_user, mode=st.approval)
 
     def _run(self, command: str, timeout: int = 30) -> str:
         if self.approver and not self.approver(command):
@@ -40,3 +53,5 @@ class TerminalTool(BaseTool):
 
         body = truncate(r.output) or "(no output)"
         return f"{status}\ncwd: {r.cwd}\n--- output ---\n{body}"
+    
+registry.register(TerminalTool())

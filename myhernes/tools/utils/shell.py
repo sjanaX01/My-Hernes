@@ -1,4 +1,3 @@
-# tools/shell.py
 import os
 import queue
 import shutil
@@ -58,7 +57,7 @@ class PersistentShell(Shell):
         self._lines: queue.Queue = queue.Queue()
         self._start()
 
-    # ---- process management ---------------------------------------------
+
     def _start(self) -> None:
         self._proc = subprocess.Popen(
             [self._shell_path, "--noprofile", "--norc"],
@@ -77,7 +76,7 @@ class PersistentShell(Shell):
         ).start()
 
     @staticmethod
-    def _reader(proc: subprocess.Popen, q: queue.Queue) -> None:
+    def _reader(proc: subprocess.Popen, q: queue.Queue) -> None :
         for line in proc.stdout:             # blocks in a thread, so run() can time out
             q.put(line)
         q.put(None)                          # EOF: the shell exited
@@ -89,7 +88,7 @@ class PersistentShell(Shell):
             pass
         self._proc.wait()
 
-    # ---- running a command ----------------------------------------------
+
     def run(self, command: str, timeout: int = 30) -> ShellResult:
         with self._lock:
             if self._proc.poll() is not None:

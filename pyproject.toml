@@ -7,11 +7,23 @@ authors = [
     { name = "Subhadip Jana", email = "subhadipjana69@gmail.com" }
 ]
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "ddgs>=9.16.1",
+    "dotenv>=0.9.9",
+    "httpx>=0.28.1",
+    "langchain>=1.4.7",
+    "langchain-google-genai>=4.4.2",
+    "langchain-nvidia-ai-endpoints",
+    "langchain-openrouter>=0.2.9",
+]
 
 [project.scripts]
 myhernes = "myhernes:main"
 
-[build-system]
-requires = ["uv_build>=0.12.1,<0.13.0"]
-build-backend = "uv_build"
+#[build-system]
+#requires = ["uv_build>=0.12.1,<0.13.0"]
+#build-backend = "uv_build"
+
+[tool.uv]
+package = false
