@@ -2,7 +2,6 @@ from abc import ABC, abstractmethod
 from typing import Iterator, Sequence
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.tools import BaseTool
-from langchain.chat_models import BaseChatModel
 from langchain.chat_models import BaseChatModel, init_chat_model
 from langchain_core.runnables import Runnable
 

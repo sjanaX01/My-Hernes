@@ -1,12 +1,16 @@
 from requests import Session
-from myhernes.providers.registry import get_provider
 from abc import ABC
+
+from myhernes.providers.registry import get_provider
+from myhernes.provider import ChatProvider
+
 from myhernes.tools.utils.registry import ToolRegistry
 from myhernes.tools.terminal import TerminalTool
-from myhernes.core.agent import AIAgent
-from config import Settings as st
-from myhernes.provider import ChatProvider
 from myhernes.tools.utils.registry import registry
+
+from myhernes.core.agent import AIAgent
+
+from config import Settings as st
 import os
 import logging as log
 from pathlib import Path

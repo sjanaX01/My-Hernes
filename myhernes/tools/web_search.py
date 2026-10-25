@@ -23,11 +23,11 @@ class WebSearchTool(BaseTool):
     
     args_schema: ArgsSchema | None =WebSearchInput
     
-    backend: Any = DuckDuckGoBackend
+    backend: Any = Field(default_factory=DuckDuckGoBackend)
     
-    def _run(self, query: str, max_result:int) -> str:
+    def _run(self, query: str, max_results: int = 5) -> str:
         try:
-            hits = self.backend.search(query, max_result)
+            hits = self.backend.search(query, max_results)
         except ImportError:
             return "Error: search package missing. Run: pip install ddgs"
         except Exception as e:

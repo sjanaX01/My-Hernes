@@ -3,7 +3,7 @@ from typing import Any, Callable, Optional, Type, Annotated
 from pydantic import BaseModel, Field
 from langchain_core.tools import BaseTool
 from .utils.shell import Shell, truncate
-from myhernes.approval import Approver
+from myhernes.tools.utils.approval import Approver
 from myhernes.tools.utils.shell import create_shell
 import atexit
 from config import Settings as st

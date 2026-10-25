@@ -1,6 +1,6 @@
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 
-from myhernes.session import create_session
+from myhernes.session import create_session, ChatSession
 from myhernes.provider import ChatProvider
 from myhernes.tools.utils.registry import ToolRegistry
 
@@ -40,6 +40,24 @@ class AIAgent:
 
         return AIMessage(content=text_of(full.content), tool_calls=full.tool_calls)
 
+    def turn(self, user_message: str, session: ChatSession):
+        session.messages.append(HumanMessage(content=user_message))
+        agent_reply = None
+        for _ in range(MAX_STEPS):
+            agent_reply = self.provider.invoke(session.messages, tools=self.tools.all())
+            session.messages.append(agent_reply)
+            
+            if not agent_reply.tool_calls:          # final answer, stop looping
+                break;
+            
+            for call in agent_reply.tool_calls:
+                result = self.tools.execute(call)
+                session.messages.append(result)
+                session.save_session()
+                
+        session.save_session()
+        return agent_reply
+    
     def run(self):
         session = create_session()
         while True:
