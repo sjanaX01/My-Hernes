@@ -11,4 +11,4 @@ wheels/
 .env
 .vscode
 log_dir
-session
+sessions

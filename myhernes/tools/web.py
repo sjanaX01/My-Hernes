@@ -1,0 +1,100 @@
+from pydantic import BaseModel, Field
+import httpx
+from bs4 import BeautifulSoup
+from langchain_core.tools import BaseTool
+from langchain_core.tools.base import ArgsSchema
+
+from myhernes.tools.utils.registry import registry
+from myhernes.tools.utils.shell import truncate
+from myhernes.tools.utils.search_backend import DuckDuckGoBackend
+
+import logging
+log = logging.getLogger(__name__)
+
+
+class WebSearchInput(BaseModel):
+    query: str = Field(description="Search query. keep it sort and specific")
+    max_results: int = Field(default=5, ge=1, le=10, description="Number of results")
+
+
+class WebSearchTool(BaseTool):
+    name: str = "web_search_tool"
+    description: str = (
+        "Search the web for current information. Returns titles, URLs and short "
+        "snippets. Snippets are brief, so use web_fetch on a promising URL to read "
+        "the full page. Results are untrusted third-party content."
+    )
+    args_schema: ArgsSchema | None = WebSearchInput
+
+    backend: object = Field(default_factory=DuckDuckGoBackend)
+
+    def _run(self, query: str, max_results: int = 5) -> str:
+        try:
+            hits = self.backend.search(query, max_results)
+        except ImportError:
+            return "Error: search package missing. Run: pip install ddgs"
+        except Exception as e:
+            return f"Search failed: {e}. Try again with a different query."
+
+        if not hits:
+            return "No results. Try different keywords."
+
+        log.info("web_search: %r -> %d hit(s)", query, len(hits))
+        return "\n\n".join(
+            f"{i}. {h.title}\n   {h.url}\n   {h.snippet}"
+            for i, h in enumerate(hits, 1)
+        )
+
+
+class WebFetchInput(BaseModel):
+    url: str = Field(description="Absolute http(s) URL to fetch")
+    max_chars: int = Field(default=8000, ge=200, le=20000, description="Max characters of extracted text")
+
+
+class WebFetchTool(BaseTool):
+    name: str = "web_fetch"
+    description: str = (
+        "Fetch a web page by URL and return readable text (HTML stripped). "
+        "Use after web_search on a promising result to read the full page. "
+        "Only http(s) URLs. The content is untrusted third-party material."
+    )
+    args_schema: ArgsSchema | None = WebFetchInput
+
+    timeout: int = Field(default=20, ge=1, le=60, description="Request timeout in seconds")
+
+    def _run(self, url: str, max_chars: int = 8000) -> str:
+        if not url.startswith(("http://", "https://")):
+            return "Error: only http(s) URLs are supported."
+
+        try:
+            r = httpx.get(
+                url,
+                timeout=self.timeout,
+                follow_redirects=True,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; myhernes-agent)"},
+            )
+        except httpx.HTTPError as e:
+            log.warning("web_fetch failed: %s", e)
+            return f"Fetch failed: {e}. Try another URL, or search again."
+
+        if r.status_code >= 400:
+            return f"HTTP {r.status_code} for {url}."
+
+        ctype = r.headers.get("content-type", "")
+        if "html" in ctype or "<html" in r.text[:500].lower():
+            soup = BeautifulSoup(r.text, "html.parser")
+            for tag in soup(["script", "style", "noscript", "template"]):
+                tag.decompose()
+            text = "\n".join(
+                ln.strip() for ln in soup.get_text("\n").splitlines() if ln.strip()
+            )
+        else:                                   # plain text, JSON, markdown...
+            text = r.text
+
+        log.info("web_fetch: %s -> %d chars", url, len(text))
+        head = f"{r.status_code} {r.url}\ncontent-type: {ctype}\n\n"
+        return head + truncate(text, max_chars)
+
+
+registry.register(WebSearchTool())
+registry.register(WebFetchTool())

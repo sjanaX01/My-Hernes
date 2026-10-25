@@ -11,7 +11,7 @@ from myhernes.core.agent import AIAgent, text_of
 from myhernes.provider import ChatProvider
 from myhernes.session import create_session, load_session
 from myhernes.tools.utils.registry import ToolRegistry
-from myhernes.tools.web_search import WebSearchTool
+from myhernes.tools.web import WebSearchTool
 
 
 app = FastAPI()
