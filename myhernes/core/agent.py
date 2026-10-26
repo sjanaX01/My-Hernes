@@ -1,8 +1,8 @@
 from dataclasses import dataclass, asdict
 from typing import Any, Generator, Literal
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
-from myhernes.session import create_session, ChatSession
-from myhernes.provider import ChatProvider
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage, BaseMessage, SystemMessage
+from myhernes.session import create_session, ChatSession, load_session
+from myhernes.providers.base import ChatProvider
 from myhernes.tools.utils.registry import ToolRegistry
 
 import logging
@@ -67,7 +67,7 @@ class AIAgent:
       Terminal REPL (`run()`) are thin consumers on top of `run_events()`.
     """
 
-    def __init__(self, provider: ChatProvider, tools: ToolRegistry):
+    def __init__(self, provider: ChatProvider, tools: ToolRegistry, system_prompt: str):
         self.provider = provider
         self.tools = tools
 
@@ -104,6 +104,23 @@ class AIAgent:
         agent_reply: AIMessage | None = None
 
         try:
+            if not session.name:
+                # Small session context for rename the session name
+                title_messages = [
+                        SystemMessage(
+                            content=(
+                                "Generate a short, descriptive title for this conversation "
+                                "based on the user's first message. "
+                                "Use 3–6 words. Return only the title, without quotes."
+                            )
+                        ),
+                        HumanMessage(content=user_message),
+                    ]
+                response = self.provider.invoke(title_messages)
+                title = text_of(response.content).strip().strip('"').strip("'")
+                if title:
+                    session.rename_session(title)
+                
             for step in range(MAX_STEPS):
                 agent_reply = yield from self._generate(session.messages)
                 session.messages.append(agent_reply)
@@ -233,9 +250,13 @@ class AIAgent:
         except StopIteration as e:
             return e.value
 
-    def run(self):
+    def run(self, session_id: str | None = None):
         """Interactive terminal REPL."""
-        session = create_session()
+        if session_id is None:
+            session = create_session()
+
+        else:
+            session = load_session(session_id)
         while True:
             try:
                 user_input = input("\nYou: ")

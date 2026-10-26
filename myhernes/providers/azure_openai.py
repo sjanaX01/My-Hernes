@@ -1,23 +1,65 @@
-from myhernes.providers.base import ChatProvider
-from langchain.chat_models import init_chat_model
-from langchain_core.messages import AIMessage
 import os
-from dotenv import load_dotenv
 
-load_dotenv()
+import httpx
+from langchain.chat_models import init_chat_model
+
+from .base import ChatProvider, ModelInfo
+from .registry import register
 
 
+@register
 class AzureOpenAIProvider(ChatProvider):
-    name = "azure_openai"
+    id = "azure_openai"
+    name = "Azure OpenAI"
+    env_key = "AZURE_OPENAI_API_KEY"
+
+    @classmethod
+    def _endpoint(cls) -> str | None:
+        return os.getenv("AZURE_OPENAI_ENDPOINT", "").rstrip("/") or None
+
+    @classmethod
+    def is_configured(cls) -> bool:
+        return bool(cls.get_api_key() and cls._endpoint())
+
+    @classmethod
+    def to_status(cls):
+        status = super().to_status()
+        status.base_url = cls._endpoint()
+        return status
 
     def __init__(self, model_name: str) -> None:
-        self.model = init_chat_model(
-            model_name,
+        super().__init__(model_name)
+        endpoint = self._endpoint()
+        if not endpoint:
+            raise ValueError("AZURE_OPENAI_ENDPOINT must be set for Azure OpenAI")
+        self._model = init_chat_model(
+            model=model_name,
             model_provider="azure_openai",
-            api_key=os.getenv("AZURE_OPENAI_API_KEY"),
-            azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT"),
+            api_key=self.get_api_key(),
+            azure_endpoint=endpoint,
             api_version=os.getenv("AZURE_OPENAI_API_VERSION", "2024-02-01"),
         )
 
-    def get_response(self, message) -> AIMessage:
-        return self.model.invoke(message)
+    @classmethod
+    def available_models(cls) -> list[ModelInfo]:
+        api_key = cls.get_api_key()
+        endpoint = cls._endpoint()
+        if not api_key or not endpoint:
+            return []
+        api_version = os.getenv("AZURE_OPENAI_API_VERSION", "2024-02-01")
+        response = httpx.get(
+            f"{endpoint}/openai/deployments",
+            params={"api-version": api_version},
+            headers={"api-key": api_key},
+            timeout=10.0,
+        )
+        response.raise_for_status()
+        return [
+            ModelInfo(
+                id=item["id"],
+                name=item.get("model") or item["id"],
+                context_window=128000,
+            )
+            for item in response.json().get("data", [])
+            if item.get("id")
+        ]

@@ -1,8 +1,10 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import ChatSection from './chat_section';
 import ChatInputSection from './chat_input';
+import type { ChatInputPayload } from './chat_input';
 
 const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000').replace(/\/$/, '');
 const SESSION_STORAGE_KEY = 'myhernes.sessionId';
@@ -11,11 +13,14 @@ type ChatMessage = { id: string; role: 'user' | 'assistant'; content: string };
 type ChatUIProps = { activeSessionId?: string | null };
 
 export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
+  const router = useRouter();
   const [sessionId, setSessionId] = useState<string | null>(activeSessionId);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isHistoryLoading, setIsHistoryLoading] = useState(true);
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState('');
+  const [sessionProviderId, setSessionProviderId] = useState<string | null>(null);
+  const [sessionModel, setSessionModel] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -24,10 +29,12 @@ export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
       setIsHistoryLoading(true);
       setError('');
 
-      const savedSessionId = activeSessionId || window.localStorage.getItem(SESSION_STORAGE_KEY);
+      const savedSessionId = activeSessionId;
       if (!savedSessionId) {
         setSessionId(null);
         setMessages([]);
+        setSessionProviderId(null);
+        setSessionModel(null);
         setIsHistoryLoading(false);
         return;
       }
@@ -42,6 +49,8 @@ export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
         const data = await response.json();
         if (!cancelled) {
           setMessages(Array.isArray(data.messages) ? data.messages : []);
+          setSessionProviderId(typeof data.provider_id === 'string' ? data.provider_id : null);
+          setSessionModel(typeof data.model === 'string' ? data.model : null);
         }
       } catch (loadError) {
         if (!cancelled) {
@@ -59,11 +68,11 @@ export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
     };
   }, [activeSessionId]);
 
-  const handleSendMessage = async ({ text }: { text: string }) => {
+  const handleSendMessage = async ({ text, provider_id, model }: ChatInputPayload) => {
     const message = text?.trim();
     if (!message || isSending || isHistoryLoading) return;
 
-    const userMsg = { id: `user-${Date.now()}`, role: 'user', content: message };
+    const userMsg: ChatMessage = { id: `user-${Date.now()}`, role: 'user', content: message };
     setMessages((previous) => [...previous, userMsg]);
     setIsSending(true);
     setError('');
@@ -72,7 +81,7 @@ export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
       const response = await fetch(`${API_BASE_URL}/v1/completion`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, session_id: sessionId }),
+        body: JSON.stringify({ message, session_id: sessionId, provider_id, model }),
       });
 
       const data = await response.json().catch(() => ({}));
@@ -84,7 +93,12 @@ export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
       }
 
       setSessionId(data.session_id);
+      setSessionProviderId(data.provider_id || provider_id);
+      setSessionModel(data.model || model);
       window.localStorage.setItem(SESSION_STORAGE_KEY, data.session_id);
+      if (!activeSessionId) {
+        router.replace(`/?session_id=${encodeURIComponent(data.session_id)}`);
+      }
       setMessages((previous) => [
         ...previous,
         { id: `assistant-${Date.now()}`, role: 'assistant', content: data.reply },
@@ -97,9 +111,9 @@ export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
   };
 
   return (
-    <div className="flex h-screen w-full flex-col overflow-hidden bg-[#0d0d0d] p-4">
+    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background text-foreground">
       {error && (
-        <div role="alert" className="mx-auto w-full max-w-4xl px-4 pb-2 text-sm text-red-300">
+        <div role="alert" className="mx-auto w-full max-w-3xl px-4 pt-3 text-sm text-destructive">
           {error}
         </div>
       )}
@@ -107,11 +121,11 @@ export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
         {isHistoryLoading ? (
           <div className="mx-auto max-w-4xl p-4 text-sm text-neutral-400">Loading conversation…</div>
         ) : (
-          <ChatSection messages={messages} />
+          <ChatSection messages={messages} isSending={isSending} />
         )}
       </div>
-      <div className="w-full shrink-0 pt-2">
-        <ChatInputSection onSend={handleSendMessage} disabled={isSending || isHistoryLoading} />
+      <div className="w-full shrink-0">
+        <ChatInputSection onSend={handleSendMessage} disabled={isSending || isHistoryLoading} initialProviderId={sessionProviderId} initialModel={sessionModel} />
       </div>
     </div>
   );

@@ -1,21 +1,31 @@
-from myhernes.providers.base import ChatProvider
 from langchain.chat_models import init_chat_model
-from langchain_core.messages import AIMessage
-import os
-from dotenv import load_dotenv
 
-load_dotenv()
+from .base import ChatProvider, ModelInfo
+from .model_catalog import fetch_openai_compatible_models
+from .registry import register
 
 
+@register
 class CohereProvider(ChatProvider):
-    name = "cohere"
+    id = "cohere"
+    name = "Cohere"
+    base_url = "https://api.cohere.ai/compatibility/v1"
+    env_key = "COHERE_API_KEY"
 
     def __init__(self, model_name: str) -> None:
-        self.model = init_chat_model(
-            model_name,
-            model_provider="cohere",
-            api_key=os.getenv("COHERE_API_KEY"),
+        super().__init__(model_name)
+        self._model = init_chat_model(
+            model=model_name,
+            model_provider="openai",
+            base_url=self.base_url,
+            api_key=self.get_api_key(),
         )
 
-    def get_response(self, message) -> AIMessage:
-        return self.model.invoke(message)
+    @classmethod
+    def available_models(cls) -> list[ModelInfo]:
+        return fetch_openai_compatible_models(
+            "https://api.cohere.com/v1",
+            cls.get_api_key(),
+            endpoint="/models?endpoint=chat",
+            default_context_window=128000,
+        )
