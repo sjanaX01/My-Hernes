@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 from uuid import UUID
+import json
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,7 +13,8 @@ from myhernes.provider import ChatProvider
 from myhernes.session import create_session, load_session
 from myhernes.tools.utils.registry import ToolRegistry
 from myhernes.tools.web import WebSearchTool
-
+from fastapi.responses import StreamingResponse
+from myhernes.tools.utils.registry import registry
 
 app = FastAPI()
 app.add_middleware(
@@ -50,7 +52,7 @@ def get_agent_reply(data: MessageBody):
     provider = ChatProvider(st.provider, st.model, st.api_key)
     # Terminal approvals currently use input(), so keep that interactive tool
     # out of HTTP requests until approvals can be handled by the frontend.
-    agent = AIAgent(provider, ToolRegistry([WebSearchTool()]))
+    agent = AIAgent(provider, registry )
     agent_reply = agent.turn(data.message, session)
 
     return {
@@ -88,3 +90,34 @@ def get_session_history(session_id: UUID):
         "name": session.name,
         "messages": ui_messages,
     }
+
+
+
+
+@app.post("/v1/completion/stream")
+async def StreamAgentReply(data: MessageBody):
+    if data.session_id is None:
+            session = create_session()
+    else:
+        if not _session_path(data.session_id).is_file():
+            raise HTTPException(status_code=404, detail="Session not found")
+        session = load_session(str(data.session_id))
+        
+    provider = ChatProvider(st.provider, st.model, st.api_key)
+    agent = AIAgent(provider, registry )
+    
+    def event_generator():
+        for text_chunk in agent.stream_turn(data.message, session):
+            payload = json.dumps({"text": text_chunk})
+            yield f"data: {payload}\n\n"
+        yield "data: [DONE]\n\n"
+    
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

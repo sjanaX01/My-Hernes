@@ -4,7 +4,6 @@ from abc import ABC
 from myhernes.providers.registry import get_provider
 from myhernes.provider import ChatProvider
 
-from myhernes.tools.utils.registry import ToolRegistry
 from myhernes.tools.terminal import TerminalTool
 from myhernes.tools.utils.registry import registry
 
