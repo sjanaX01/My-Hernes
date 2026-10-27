@@ -260,7 +260,6 @@ CACHE_TTL = 300  # Cache for 5 minutes
 def _fetch_provider_dict(provider):
     t0 = time.perf_counter()
     configured = provider.is_configured() if callable(provider.is_configured) else provider.is_configured
-    # Only fetch models if the provider is actually configured!
     models = provider.get_available_models() if configured else []
     elapsed = (time.perf_counter() - t0) * 1000
     logger.info(f"Provider {provider.id} loaded in {elapsed:.1f}ms")
@@ -281,7 +280,6 @@ def get_providers():
 
     providers = provider_registry.get_all_providers()
     
-    # Run all provider model fetches in parallel instead of one-by-one!
     with ThreadPoolExecutor(max_workers=len(providers)) as executor:
         provider_list = list(executor.map(_fetch_provider_dict, providers))
 

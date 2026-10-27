@@ -81,14 +81,14 @@ export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
       const response = await fetch(`${API_BASE_URL}/v1/completion`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, session_id: sessionId, provider_id, model }),
+        body: JSON.stringify({ text: message, session_id: sessionId, provider_id, model_id: model  }),
       });
 
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         throw new Error(data.detail || `Chat request failed (${response.status}).`);
       }
-      if (typeof data.reply !== 'string' || !data.session_id) {
+      if (typeof data.content !== 'string' || !data.session_id) {
         throw new Error('The chat server returned an invalid response.');
       }
 
@@ -101,7 +101,7 @@ export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
       }
       setMessages((previous) => [
         ...previous,
-        { id: `assistant-${Date.now()}`, role: 'assistant', content: data.reply },
+        { id: `assistant-${Date.now()}`, role: 'assistant', content: data.content },
       ]);
     } catch (sendError) {
       setError(sendError instanceof Error ? sendError.message : 'Could not connect to the chat server.');

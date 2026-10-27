@@ -1,10 +1,26 @@
 "use client";
 
-import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
-import { ArrowUp, Check, ChevronDown, ChevronRight, Mic, Paperclip, Sparkles, X } from "lucide-react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
+import {
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Mic,
+  Paperclip,
+  X,
+} from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { fetchProviders } from "@/lib/api";
 
 export type EffortLevel = "low" | "medium" | "high";
 
@@ -13,7 +29,7 @@ export type ChatInputPayload = {
   provider_id: string;
   model: string;
   effort?: EffortLevel;
-  mode: string;
+  // mode: string;
   attachment: string | null;
 };
 
@@ -46,43 +62,6 @@ const formatContextWindow = (tokens: number): string => {
   return `${Math.round(tokens / 1000)}k`;
 };
 
-const EFFORT_LEVELS: { id: EffortLevel; label: string }[] = [
-  { id: "low", label: "Low" },
-  { id: "medium", label: "Medium" },
-  { id: "high", label: "High" },
-];
-
-const MOCK_PROVIDER_GROUPS: ProviderGroup[] = [
-  {
-    provider_id: "openai",
-    name: "OpenAI",
-    configured: true,
-    models: [
-      { id: "gpt-4o", name: "GPT-4o", context_window: 128000, supported_efforts: ["low", "medium", "high"] },
-      { id: "gpt-4o-mini", name: "GPT-4o Mini", context_window: 128000, supported_efforts: ["low", "medium"] },
-      { id: "o3-mini", name: "o3-mini", context_window: 200000, supported_efforts: ["low", "medium", "high"] },
-    ],
-  },
-  {
-    provider_id: "anthropic",
-    name: "Anthropic",
-    configured: true,
-    models: [
-      { id: "claude-3-7-sonnet", name: "Claude 3.7 Sonnet", context_window: 200000, supported_efforts: ["low", "medium", "high"] },
-      { id: "claude-3-5-haiku", name: "Claude 3.5 Haiku", context_window: 200000, supported_efforts: ["low"] },
-    ],
-  },
-  {
-    provider_id: "gemini",
-    name: "Google Gemini",
-    configured: true,
-    models: [
-      { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", context_window: 1000000, supported_efforts: ["low", "medium", "high"] },
-      { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", context_window: 1000000, supported_efforts: ["low", "medium"] },
-    ],
-  },
-];
-
 export default function ChatInputSection({
   onSend,
   disabled = false,
@@ -90,93 +69,91 @@ export default function ChatInputSection({
   initialModel = "gpt-4o",
 }: ChatInputProps) {
   const [message, setMessage] = useState("");
-  const [providerGroups] = useState<ProviderGroup[]>(MOCK_PROVIDER_GROUPS);
-
-  const [providerId, setProviderId] = useState(initialProviderId || MOCK_PROVIDER_GROUPS[0].provider_id);
-  const [model, setModel] = useState(initialModel || MOCK_PROVIDER_GROUPS[0].models[0].id);
-  const [effort, setEffort] = useState<EffortLevel>("medium");
-
+  const [providerGroups, setProvidersGroups] = useState<ProviderGroup[]>([]);
+  const [providerId, setProviderId] = useState(initialProviderId);
+  const [modelId, setModelId] = useState(initialModel);
+  const [effort] = useState<EffortLevel>("medium");
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(MOCK_PROVIDER_GROUPS.map((group) => [group.provider_id, true]))
-  );
-
-  const [providerError] = useState("");
-  const [mode] = useState("default");
   const [attachment, setAttachment] = useState<string | null>(null);
-
+  const [selectedProvider, setSelectedProvider] = useState<ProviderGroup>();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (menuContainerRef.current && !menuContainerRef.current.contains(event.target as Node)) {
-        setIsMenuOpen(false);
-      }
-    };
-    if (isMenuOpen) {
-      document.addEventListener("mousedown", handleClickOutside);
-    }
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [isMenuOpen]);
-
-  const activeModelObj =
+  const selectedModelName =
     providerGroups
-      .flatMap((g) => g.models.map((m) => ({ ...m, provider_id: g.provider_id })))
-      .find((m) => m.id === model && m.provider_id === providerId) || providerGroups[0]?.models[0];
-
-  const supportedEfforts = activeModelObj?.supported_efforts || ["low", "medium", "high"];
+      ?.find((group) => group.provider_id === providerId)
+      ?.models.find((m) => m.id === modelId)?.name ??
+    modelId ??
+    "Select Model";
 
   useEffect(() => {
-    if (!supportedEfforts.includes(effort)) {
-      setEffort(supportedEfforts[supportedEfforts.length - 1] || "low");
-    }
-  }, [model, providerId, supportedEfforts, effort]);
+    const controller = new AbortController();
 
-  const effortIndex = Math.max(0, EFFORT_LEVELS.findIndex((e) => e.id === effort));
+    void fetchProviders(controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        const configuredProvider = data.providers.filter(
+          (provider) => provider.configured,
+        );
+        setProvidersGroups(configuredProvider);
+        const preferredProvider = configuredProvider.find(
+          (provider) => provider.provider_id === initialProviderId,
+        );
+        const fallbackProvider = configuredProvider.find(
+          (provider) => provider.provider_id === data.default_provider_id,
+        ) ?? configuredProvider[0];
+        const provider = preferredProvider ?? fallbackProvider;
+        if (!provider) return;
 
-  const handleSliderChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const nextLevel = EFFORT_LEVELS[Number(e.target.value)]?.id;
-    if (nextLevel && supportedEfforts.includes(nextLevel)) {
-      setEffort(nextLevel);
-    }
-  };
+        const preferredModel = provider.models.find((model) => model.id === initialModel);
+        const defaultModel = provider.models.find(
+          (model) => model.id === data.default_model,
+        );
+        const model = preferredModel ?? defaultModel ?? provider.models[0];
+        if (!model) return;
 
-  const toggleProviderGroup = (id: string) => {
-    setExpandedProviders((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
+        setProviderId(provider.provider_id);
+        setModelId(model.id);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        console.error(err);
+      });
 
-  const canSend = message.trim().length > 0 && Boolean(providerId && model);
+    return () => controller.abort();
+  }, [initialModel, initialProviderId]);
 
-  const handleSend = () => {
+  const handleSend = (event?: FormEvent<HTMLFormElement>) => {
+    event?.preventDefault();
     const text = message.trim();
-    if (disabled || !text || !providerId || !model) return;
-
-    onSend({ text, provider_id: providerId, model, effort, mode, attachment });
+    if (disabled || !text || !providerId || !modelId) return;
+    onSend({ text, provider_id: providerId, model: modelId, effort, attachment });
     setMessage("");
     setAttachment(null);
   };
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
+  const toggleProviderGroup = (provider: ProviderGroup) => {
+    setSelectedProvider((current) =>
+      current?.provider_id === provider.provider_id ? undefined : provider,
+    );
+  };
+  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key == "Enter" && !e.shiftKey) {
+      e.preventDefault();
       handleSend();
     }
   };
-
-  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (file) setAttachment(file.name);
-    event.target.value = "";
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      setAttachment(file.name);
+    }
+    e.target.value = "";
   };
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pb-5 pt-2">
       <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          handleSend();
-        }}
+        onSubmit={handleSend}
         className="rounded-2xl border border-border/80 bg-card text-card-foreground shadow-[0_12px_40px_-24px_oklch(0_0_0/0.65)] transition-colors focus-within:border-ring/70"
       >
         {attachment && (
@@ -243,11 +220,9 @@ export default function ChatInputSection({
           </div>
 
           <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
-            {/* ==================== MODEL SELECTION MENU ==================== */}
-            <div ref={menuContainerRef} className="relative">
+            <div ref={menuRef} className="relative">
               {isMenuOpen && (
                 <div className="absolute bottom-full right-0 z-50 mb-2 w-72 overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl animate-in fade-in slide-in-from-bottom-2 duration-150">
-                  
                   {/* 1. Effort Level Slider (Bar on top, text labels below) */}
                   <div className="px-3.5 pb-2.5 pt-3">
                     <div className="mb-2.5 flex items-center justify-between">
@@ -263,12 +238,12 @@ export default function ChatInputSection({
                     <div className="relative flex items-center px-1">
                       <div className="relative h-1 w-full rounded-full bg-muted">
                         {/* Active Fill Bar */}
-                        <div
+                        {/* <div
                           className="absolute left-0 top-0 h-full rounded-full bg-blue-100 transition-all duration-150"
                           style={{ width: `${(effortIndex / (EFFORT_LEVELS.length - 1)) * 100}%` }}
-                        />
+                        /> */}
                         {/* Step Dots + Thumb */}
-                        {EFFORT_LEVELS.map((level, idx) => {
+                        {/* {EFFORT_LEVELS.map((level, idx) => {
                           const isSupported = supportedEfforts.includes(level.id);
                           const isActive = idx === effortIndex;
                           const isPassed = idx <= effortIndex;
@@ -286,11 +261,11 @@ export default function ChatInputSection({
                               } ${!isSupported ? "opacity-25" : ""}`}
                             />
                           );
-                        })}
+                        })} */}
                       </div>
 
                       {/* Invisible Native Range Input for Smooth Dragging */}
-                      <input
+                      {/* <input
                         type="range"
                         min={0}
                         max={EFFORT_LEVELS.length - 1}
@@ -299,12 +274,12 @@ export default function ChatInputSection({
                         onChange={handleSliderChange}
                         aria-label="Adjust effort level"
                         className="absolute inset-0 h-5 w-full -translate-y-1.5 cursor-pointer opacity-0"
-                      />
+                      /> */}
                     </div>
 
                     {/* Bottom Text Labels */}
                     <div className="mt-2 flex justify-between px-0.5">
-                      {EFFORT_LEVELS.map((level) => {
+                      {/* {EFFORT_LEVELS.map((level) => {
                         const isSupported = supportedEfforts.includes(level.id);
                         const isSelected = effort === level.id;
                         return (
@@ -322,7 +297,7 @@ export default function ChatInputSection({
                             {level.label}
                           </button>
                         );
-                      })}
+                      })} */}
                     </div>
                   </div>
 
@@ -332,12 +307,12 @@ export default function ChatInputSection({
                   {/* 3. Collapsible Provider & Model List with Ultra-Thin Scrollbar */}
                   <div className="max-h-60 overflow-y-auto p-1.5 scheme-dark [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-zinc-700 hover:[&::-webkit-scrollbar-thumb]:bg-zinc-500">
                     {providerGroups.map((group) => {
-                      const isExpanded = expandedProviders[group.provider_id];
+                      const isExpanded =  selectedProvider?.provider_id === group.provider_id;
                       return (
                         <div key={group.provider_id} className="mb-1 last:mb-0">
                           <button
                             type="button"
-                            onClick={() => toggleProviderGroup(group.provider_id)}
+                            onClick={() => toggleProviderGroup(group)}
                             className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-xs font-semibold text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
                           >
                             <span>{group.name}</span>
@@ -352,14 +327,15 @@ export default function ChatInputSection({
                             <div className="mt-0.5 space-y-0.5 pl-2">
                               {group.models.map((item) => {
                                 const isSelected =
-                                  model === item.id && providerId === group.provider_id;
+                                  modelId === item.id &&
+                                  providerId === group.provider_id;
                                 return (
                                   <button
                                     key={item.id}
                                     type="button"
                                     onClick={() => {
                                       setProviderId(group.provider_id);
-                                      setModel(item.id);
+                                      setModelId(item.id);
                                       setIsMenuOpen(false);
                                     }}
                                     className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
@@ -373,11 +349,16 @@ export default function ChatInputSection({
                                       {item.context_window ? (
                                         <span className="text-muted-foreground/60">
                                           {" "}
-                                          · {formatContextWindow(item.context_window)}
+                                          ·{" "}
+                                          {formatContextWindow(
+                                            item.context_window,
+                                          )}
                                         </span>
                                       ) : null}
                                     </div>
-                                    {isSelected && <Check className="size-3.5 shrink-0 text-primary" />}
+                                    {isSelected && (
+                                      <Check className="size-3.5 shrink-0 text-primary" />
+                                    )}
                                   </button>
                                 );
                               })}
@@ -400,7 +381,8 @@ export default function ChatInputSection({
                 className="h-8 max-w-44 gap-1.5 rounded-lg border border-transparent bg-transparent px-2.5 text-xs font-normal text-muted-foreground shadow-none hover:bg-muted hover:text-foreground sm:max-w-56"
                 aria-label="Select model"
               >
-                <span className="truncate">{activeModelObj?.name || "Select Model"}</span>
+                {/* <span className="truncate">{activeModelObj?.name || "Select Model"}</span> */}
+                <span className="truncate">{selectedModelName}</span>
                 <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium uppercase text-muted-foreground">
                   {effort[0]}
                 </span>
@@ -415,22 +397,23 @@ export default function ChatInputSection({
             <Button
               type="submit"
               size="icon"
-              disabled={disabled || !canSend}
+              disabled={disabled || !message.trim() || !providerId || !modelId}
               className="size-9 shrink-0 rounded-xl bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 disabled:opacity-40"
               aria-label="Send message"
               title="Send message"
             >
+              {}
               <ArrowUp className="size-4" />
             </Button>
           </div>
         </div>
       </form>
       <p className="mt-2 text-center text-[11px] text-muted-foreground/70">
-        {providerError || (
+        {/* {providerError || (
           <>
             Enter to send <span className="px-1">·</span> Shift + Enter for a new line
           </>
-        )}
+        )} */}
       </p>
     </div>
   );

@@ -7,7 +7,7 @@ import {
   Copy,
   MoreHorizontal,
   Share2,
-  Sparkles,
+
   ThumbsDown,
   ThumbsUp,
   Volume2,
