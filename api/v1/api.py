@@ -5,6 +5,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from typing import Type
+import time
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -45,7 +46,6 @@ class MessageBody(BaseModel):
     previous_msg_id: str | None = None
     next_msg_id: str | None = None
 
-
 class SessionSummary(BaseModel):
     session_id: UUID
     name: str
@@ -54,12 +54,9 @@ class SessionSummary(BaseModel):
     provider_id: str
     model: str
     
-
-
 class SessionModelBody(BaseModel):
     provider_id: str = Field(min_length=1)
     model: str = Field(min_length=1)
-
 
 class SessionListResponse(BaseModel):
     sessions: list[SessionSummary]
@@ -109,8 +106,6 @@ def _select_model(
 @app.get("/health")
 def health():
     return {"status": "ok"}
-
-
 
 @app.post("/v1/completion")
 def get_agent_reply(data: MessageBody):
@@ -257,24 +252,46 @@ def get_all_sessions():
 
     return {"sessions": sessions, "total": len(sessions)}
 
+from concurrent.futures import ThreadPoolExecutor
+
+_PROVIDERS_CACHE = {"data": None, "timestamp": 0.0}
+CACHE_TTL = 300  # Cache for 5 minutes
+
+def _fetch_provider_dict(provider):
+    t0 = time.perf_counter()
+    configured = provider.is_configured() if callable(provider.is_configured) else provider.is_configured
+    # Only fetch models if the provider is actually configured!
+    models = provider.get_available_models() if configured else []
+    elapsed = (time.perf_counter() - t0) * 1000
+    logger.info(f"Provider {provider.id} loaded in {elapsed:.1f}ms")
+    return {
+        "provider_id": provider.id,
+        "name": provider.name,
+        "configured": configured,
+        "env_key": provider.env_key,
+        "base_url": provider.base_url,
+        "models": models,
+    }
 
 @app.get("/v1/providers")
 def get_providers():
-    """Lists every registered provider (id + name) with its live .env status."""
-    return {
-        "providers": [
-            {
-                "provider_id": provider.id,
-                "name": provider.name,
-                "configured": provider.is_configured,
-                "env_key": provider.env_key,
-                "base_url": provider.base_url,
-                "models" : provider.get_available_models()
-            }
-            for provider in provider_registry.get_all_providers()
-        ],
+    now = time.time()
+    if _PROVIDERS_CACHE["data"] and (now - _PROVIDERS_CACHE["timestamp"] < CACHE_TTL):
+        return _PROVIDERS_CACHE["data"]
+
+    providers = provider_registry.get_all_providers()
+    
+    # Run all provider model fetches in parallel instead of one-by-one!
+    with ThreadPoolExecutor(max_workers=len(providers)) as executor:
+        provider_list = list(executor.map(_fetch_provider_dict, providers))
+
+    response = {
+        "providers": provider_list,
         "default_provider_id": st.provider,
         "default_model": st.model,
     }
+    _PROVIDERS_CACHE["data"] = response
+    _PROVIDERS_CACHE["timestamp"] = now
+    return response
 
 

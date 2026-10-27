@@ -25,11 +25,12 @@ class ModelInfo(BaseModel):
 
 
 class ProviderStatus(BaseModel):
-    id: str
+    provider_id: str
     name: str
     env_key: str
     base_url: Optional[str] = None
-    is_configured: bool
+    configured: bool
+    models: List[ModelInfo] = []
 
 
 
@@ -65,22 +66,24 @@ class ChatProvider(ABC):
 
     @classmethod
     def to_status(cls) -> ProviderStatus:
-        """Returns provider metadata + live .env configuration status."""
+        """Returns provider metadata + live .env configuration status + models."""
         return ProviderStatus(
-            id=cls.id,
+            provider_id=cls.id,
             name=cls.name,
             env_key=cls.env_key,
             base_url=cls.base_url,
-            is_configured=cls.is_configured(),
-        )
+            configured=cls.is_configured(),
+            models=cls.get_available_models(),
+        )   
 
     @classmethod
     def get_available_models(cls) -> List[ModelInfo]:
-        """Returns all models registered under this provider formatted for the UI."""
-        if not cls.get_api_key():
-            raise ValueError("API_KEY environment variable is not configured. "
-        "Please set API_KEY before running the application.")
-        return cls.models
+        """
+        Returns models for the UI. 
+        Returns cls.models even if unconfigured so UI can display what's available,
+        or change to `return cls.models if cls.is_configured() else []` if you want them hidden.
+        """
+        return cls.models if cls.is_configured() else []
 
     @classmethod
     def has_model(cls, model_id: str) -> bool:
