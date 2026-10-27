@@ -16,16 +16,16 @@ class GeminiProvider(ChatProvider):
     base_url = "https://generativelanguage.googleapis.com/v1beta"
     env_key = "GOOGLE_API_KEY"
 
-    def __init__(self, model_name: str) -> None:
-        super().__init__(model_name)
+    def __init__(self, model_id: str) -> None:
+        super().__init__(model_id)
         self._model = init_chat_model(
-            model=model_name,
+            model=model_id,
             model_provider="google_genai",
             api_key=self.get_api_key(),
         )
 
     @classmethod
-    def available_models(cls) -> list[ModelInfo]:
+    def get_available_models(cls) -> list[ModelInfo]:
         api_key = cls.get_api_key()
         if not api_key:
             return []
@@ -43,26 +43,10 @@ class GeminiProvider(ChatProvider):
                 models.append(ModelInfo(
                     id=model_id,
                     name=item.get("displayName") or model_id,
-                    context_window=item.get("inputTokenLimit") or 128000,
+                    context_window=item.get("inputTokenLimit"),
                 ))
         return models
-    
-    def _bound(self, tools: Sequence[BaseTool]) -> Runnable:
-            return self._model.bind_tools(list(tools)) if tools else self._model
-    
-    def stream(
-        self,
-        messages: list[BaseMessage],
-        tools: Sequence[BaseTool] = (),
-    ) -> Iterator[AIMessageChunk]:
-        yield from self._bound(tools).stream(messages)
 
-    def invoke(
-        self,
-        messages: list[BaseMessage],
-        tools: Sequence[BaseTool] = (),
-    ) -> AIMessage:
-        return self._bound(tools).invoke(messages)
 
     def get_model(self) -> BaseChatModel:
         return self._model

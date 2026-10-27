@@ -1,5 +1,6 @@
-from typing import Iterator, Sequence
+from typing import Iterator, Sequence, cast
 from langchain.chat_models import init_chat_model
+from langchain_core.language_models.base import LanguageModelInput
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.runnables import Runnable
@@ -26,7 +27,7 @@ class OpenRouterProvider(ChatProvider):
         )
 
     @classmethod
-    def available_models(cls) -> List[ModelInfo]:
+    def get_available_models(cls) -> List[ModelInfo]:
         """Dynamically fetches available models from OpenRouter's live API."""
         api_key = cls.get_api_key()
         if not api_key:
@@ -49,12 +50,12 @@ class OpenRouterProvider(ChatProvider):
                 ModelInfo(
                     id=model_id,
                     name=item.get("name", model_id),
-                    context_window=item.get("context_length") or 128000,
+                    context_window=item.get("context_length"),
                 )
             )
         return models
 
-    def _bound(self, tools: Sequence[BaseTool]) -> Runnable:
+    def _bound(self, tools: Sequence[BaseTool]) -> Runnable[LanguageModelInput, AIMessage] | BaseChatModel:
         return self._model.bind_tools(list(tools)) if tools else self._model
 
     def stream(
@@ -62,7 +63,7 @@ class OpenRouterProvider(ChatProvider):
         messages: list[BaseMessage],
         tools: Sequence[BaseTool] = (),
     ) -> Iterator[AIMessageChunk]:
-        yield from self._bound(tools).stream(messages)
+        yield from cast(Iterator[AIMessageChunk], self._bound(tools).stream(messages))
 
     def invoke(
         self,

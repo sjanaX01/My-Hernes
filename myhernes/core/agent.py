@@ -57,16 +57,6 @@ def text_of(content) -> str:
 
 
 class AIAgent:
-    """Production-style event-driven agent loop inspired by Hermes Agent & Codex CLI.
-
-    Core principle:
-    - `run_events()` is the single source of truth. It NEVER calls `print()` directly;
-      instead it yields structured `AgentEvent` objects (`text_delta`, `tool_start`,
-      `tool_end`, `turn_complete`).
-    - FastAPI SSE (`stream_events()` / `stream_turn()`), REST (`turn()`), and the
-      Terminal REPL (`run()`) are thin consumers on top of `run_events()`.
-    """
-
     def __init__(self, provider: ChatProvider, tools: ToolRegistry, system_prompt: str):
         self.provider = provider
         self.tools = tools
@@ -88,17 +78,16 @@ class AIAgent:
         if full is None:
             raise RuntimeError("Model returned no output")
 
-        usage = getattr(full, "usage_metadata", None)
+        chunk_data = full.model_dump()
+        chunk_data["type"] = "ai"
+        chunk_data["content"] = text_of(full.content)
         return AIMessage(
-            content=text_of(full.content),
-            tool_calls=full.tool_calls,
-            usage_metadata=usage,
+            **chunk_data
         )
 
     def run_events(
         self, user_message: str, session: ChatSession
     ) -> Generator[AgentEvent, None, AIMessage | None]:
-        """Core production agent loop yielding structured `AgentEvent` objects."""
         checkpoint = len(session.messages)  # Taken BEFORE appending HumanMessage
         session.messages.append(HumanMessage(content=user_message))
         agent_reply: AIMessage | None = None

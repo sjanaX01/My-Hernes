@@ -35,11 +35,6 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <SidebarInset className="h-svh min-h-0 overflow-hidden">
             <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border/70 px-4">
               <SidebarTrigger className="-ml-1" />
-              <div className="flex items-center gap-2 text-sm">
-                <span className="font-semibold tracking-tight">MyHernes</span>
-                <span className="text-muted-foreground">/</span>
-                <span className="text-muted-foreground">Workspace</span>
-              </div>
             </header>
             <div className="min-h-0 flex-1">{children}</div>
           </SidebarInset>

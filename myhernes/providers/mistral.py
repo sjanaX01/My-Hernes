@@ -3,6 +3,7 @@ from langchain.chat_models import init_chat_model
 from .base import ChatProvider, ModelInfo
 from .model_catalog import fetch_openai_compatible_models
 from .registry import register
+from langchain_core.language_models.chat_models import BaseChatModel
 
 
 @register
@@ -22,5 +23,8 @@ class MistralProvider(ChatProvider):
         )
 
     @classmethod
-    def available_models(cls) -> list[ModelInfo]:
+    def get_available_models(cls) -> list[ModelInfo]:
         return fetch_openai_compatible_models(cls.base_url, cls.get_api_key())
+
+    def get_model(self) -> BaseChatModel:
+        return self._model

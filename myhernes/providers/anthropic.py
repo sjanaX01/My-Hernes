@@ -3,6 +3,7 @@ from langchain.chat_models import init_chat_model
 
 from .base import ChatProvider, ModelInfo
 from .registry import register
+from langchain_core.language_models.chat_models import BaseChatModel
 
 
 @register
@@ -21,7 +22,7 @@ class AnthropicProvider(ChatProvider):
         )
 
     @classmethod
-    def available_models(cls) -> list[ModelInfo]:
+    def get_available_models(cls) -> list[ModelInfo]:
         api_key = cls.get_api_key()
         if not api_key:
             return []
@@ -36,9 +37,13 @@ class AnthropicProvider(ChatProvider):
         for item in response.json().get("data", []):
             model_id = item.get("id")
             if model_id:
+                # Anthropic's Models API publishes max_input_tokens per model.
+                # See https://platform.claude.com/docs/en/api/models/list
                 models.append(ModelInfo(
                     id=model_id,
                     name=item.get("display_name") or model_id,
-                    context_window=item.get("context_window") or 200000,
+                    context_window=item.get("max_input_tokens"),
                 ))
         return models
+    def get_model(self) -> BaseChatModel:
+        return self._model

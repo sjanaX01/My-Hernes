@@ -53,10 +53,14 @@ function SettingRow({
   className?: string;
 }) {
   return (
-    <div className={`flex min-h-[70px] items-center justify-between gap-6 px-5 py-4 ${className}`}>
+    <div
+      className={`flex min-h-17.5 items-center justify-between gap-6 px-5 py-4 ${className}`}
+    >
       <div className="min-w-0">
         <h3 className="text-sm font-medium text-foreground">{title}</h3>
-        <p className="mt-1 text-sm leading-5 text-muted-foreground">{description}</p>
+        <p className="mt-1 text-sm leading-5 text-muted-foreground">
+          {description}
+        </p>
       </div>
       <div className="shrink-0">{control}</div>
     </div>
@@ -69,7 +73,9 @@ function StaticSwitch({ checked }: { checked: boolean }) {
       aria-hidden="true"
       className={`flex h-5 w-9 items-center rounded-full p-0.5 ${checked ? "bg-teal-600" : "bg-muted-foreground/35"}`}
     >
-      <span className={`size-4 rounded-full bg-white shadow-sm transition-transform ${checked ? "translate-x-4" : "translate-x-0"}`} />
+      <span
+        className={`size-4 rounded-full bg-white shadow-sm transition-transform ${checked ? "translate-x-4" : "translate-x-0"}`}
+      />
     </span>
   );
 }
@@ -78,7 +84,9 @@ function StaticSelect({ children }: { children: ReactNode }) {
   return (
     <span className="inline-flex h-9 min-w-40 items-center justify-between gap-5 rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground shadow-sm">
       {children}
-      <span aria-hidden="true" className="text-xs text-muted-foreground">⌄</span>
+      <span aria-hidden="true" className="text-xs text-muted-foreground">
+        ⌄
+      </span>
     </span>
   );
 }
@@ -86,7 +94,7 @@ function StaticSelect({ children }: { children: ReactNode }) {
 export default function AccountSettingsPage() {
   return (
     <div className="flex h-full min-h-0 w-full overflow-hidden bg-background text-foreground">
-      <aside className="flex w-[250px] shrink-0 flex-col border-r border-border/80 bg-background max-sm:w-[58px]">
+      <aside className="flex w-62.5 shrink-0 flex-col border-r border-border/80 bg-background max-sm:w-14.5 [color-scheme:dark] [&_*]:[scrollbar-width:thin] [&_*]:[scrollbar-color:#27272a_transparent] [&_*::-webkit-scrollbar]:w-1.5 [&_*::-webkit-scrollbar-track]:bg-transparent [&_*::-webkit-scrollbar-thumb]:rounded-full [&_*::-webkit-scrollbar-thumb]:bg-zinc-800 hover:[&_*::-webkit-scrollbar-thumb]:bg-zinc-700">
         <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border/70 px-4">
           <Link
             href="/"
@@ -103,11 +111,16 @@ export default function AccountSettingsPage() {
           <div className="flex h-9 items-center gap-2 rounded-lg border border-border bg-card/60 px-2.5 text-sm text-muted-foreground">
             <Search className="size-4" />
             <span>Search settings</span>
-            <span className="ml-auto text-xs text-muted-foreground/60">⌘ K</span>
+            <span className="ml-auto text-xs text-muted-foreground/60">
+              ⌘ K
+            </span>
           </div>
         </div>
 
-        <nav aria-label="Settings sections" className="min-h-0 flex-1 overflow-y-auto px-2 pb-4 pt-1">
+        <nav
+          aria-label="Settings sections"
+          className="min-h-0 flex-1 overflow-y-auto px-2 pb-4 pt-1"
+        >
           <div className="space-y-0.5">
             {settingsNavigation.map(({ label, icon: Icon, active }) => (
               <div
@@ -123,13 +136,17 @@ export default function AccountSettingsPage() {
           </div>
 
           <div className="mt-5 border-t border-border/70 pt-4 max-sm:hidden">
-            <p className="mb-2 px-2 text-xs font-medium text-muted-foreground/70">Agent</p>
+            <p className="mb-2 px-2 text-xs font-medium text-muted-foreground/70">
+              Agent
+            </p>
             <div className="flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm text-muted-foreground">
               <WandSparkles className="size-4" /> Capy
             </div>
           </div>
           <div className="mt-4 border-t border-border/70 pt-4 max-sm:hidden">
-            <p className="mb-2 px-2 text-xs font-medium text-muted-foreground/70">Review</p>
+            <p className="mb-2 px-2 text-xs font-medium text-muted-foreground/70">
+              Review
+            </p>
             <div className="flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm text-muted-foreground">
               <FolderKanban className="size-4" /> Repositories
             </div>
@@ -140,10 +157,14 @@ export default function AccountSettingsPage() {
         </nav>
 
         <div className="flex h-14 shrink-0 items-center gap-2 border-t border-border/70 px-3">
-          <span className="flex size-8 items-center justify-center rounded-lg bg-teal-700/80 text-xs font-semibold text-white">SH</span>
+          <span className="flex size-8 items-center justify-center rounded-lg bg-teal-700/80 text-xs font-semibold text-white">
+            SH
+          </span>
           <span className="min-w-0 max-sm:hidden">
             <span className="block truncate text-sm font-medium">Subha</span>
-            <span className="block truncate text-xs text-muted-foreground">Personal workspace</span>
+            <span className="block truncate text-xs text-muted-foreground">
+              Personal workspace
+            </span>
           </span>
           <Command className="ml-auto size-3.5 text-muted-foreground max-sm:hidden" />
         </div>
@@ -152,23 +173,33 @@ export default function AccountSettingsPage() {
       <main className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[980px] px-8 py-10 sm:px-12 lg:px-16">
           <header className="mb-12">
-            <p className="mb-2 text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">Preferences</p>
+            <p className="mb-2 text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
+              Preferences
+            </p>
             <h1 className="text-3xl font-semibold tracking-tight">General</h1>
           </header>
 
           <section aria-labelledby="interface-heading" className="mb-12">
-            <h2 id="interface-heading" className="mb-4 text-base font-semibold">Interface</h2>
+            <h2 id="interface-heading" className="mb-4 text-base font-semibold">
+              Interface
+            </h2>
             <div className="flex min-h-[84px] items-center justify-between gap-4 rounded-xl border border-border bg-card/55 px-5 py-4">
               <div>
                 <h3 className="text-sm font-medium">Sidebar</h3>
-                <p className="mt-1 text-sm text-muted-foreground">Choose which items appear in the sidebar and their order</p>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Choose which items appear in the sidebar and their order
+                </p>
               </div>
-              <span className="rounded-md px-2 py-1.5 text-sm font-medium text-muted-foreground">Customize</span>
+              <span className="rounded-md px-2 py-1.5 text-sm font-medium text-muted-foreground">
+                Customize
+              </span>
             </div>
           </section>
 
           <section aria-labelledby="desktop-heading" className="mb-12">
-            <h2 id="desktop-heading" className="mb-4 text-base font-semibold">Desktop app</h2>
+            <h2 id="desktop-heading" className="mb-4 text-base font-semibold">
+              Desktop app
+            </h2>
             <div className="overflow-hidden rounded-xl border border-border bg-card/55 divide-y divide-border/80">
               <SettingRow
                 title="Switch to existing thread tab"
@@ -188,7 +219,13 @@ export default function AccountSettingsPage() {
               <SettingRow
                 title="Open files in"
                 description="Editor for threads on this PC; cloud machine files open in the pane"
-                control={<StaticSelect><span className="inline-flex items-center gap-2"><span className="text-sky-500">◈</span> VS Code</span></StaticSelect>}
+                control={
+                  <StaticSelect>
+                    <span className="inline-flex items-center gap-2">
+                      <span className="text-sky-500">◈</span> VS Code
+                    </span>
+                  </StaticSelect>
+                }
               />
               <SettingRow
                 title="Search engine"
@@ -209,7 +246,9 @@ export default function AccountSettingsPage() {
           </section>
 
           <section aria-labelledby="workspace-heading">
-            <h2 id="workspace-heading" className="mb-4 text-base font-semibold">Workspace</h2>
+            <h2 id="workspace-heading" className="mb-4 text-base font-semibold">
+              Workspace
+            </h2>
             <div className="overflow-hidden rounded-xl border border-border bg-card/55 divide-y divide-border/80">
               <SettingRow
                 title="Default project"

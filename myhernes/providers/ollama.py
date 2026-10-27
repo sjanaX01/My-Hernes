@@ -7,7 +7,7 @@ from .base import ChatProvider, ModelInfo
 from .registry import register
 
 
-@register
+
 class OllamaProvider(ChatProvider):
     id = "ollama"
     name = "Ollama"
@@ -21,7 +21,7 @@ class OllamaProvider(ChatProvider):
     @classmethod
     def is_configured(cls) -> bool:
         # Ollama is local and does not require an API key.
-        return True
+        return False
 
     @classmethod
     def to_status(cls):
@@ -41,7 +41,7 @@ class OllamaProvider(ChatProvider):
         )
 
     @classmethod
-    def available_models(cls) -> list[ModelInfo]:
+    def get_available_models(cls) -> list[ModelInfo]:
         endpoint = cls._endpoint()
         response = httpx.get(f"{endpoint}/api/tags", timeout=5.0)
         response.raise_for_status()
@@ -49,7 +49,8 @@ class OllamaProvider(ChatProvider):
             ModelInfo(
                 id=item["name"],
                 name=item.get("details", {}).get("family") or item["name"],
-                context_window=128000,
+                # Ollama's /api/tags does not report per-model context; the
+                # window is a server-side num_ctx setting, so leave it unknown.
             )
             for item in response.json().get("models", [])
             if item.get("name")

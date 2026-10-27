@@ -3,7 +3,7 @@ import logging
 import os
 import uuid
 from datetime import datetime, timezone
-
+from dataclasses import dataclass
 from config import Settings as st
 from langchain_core.messages import BaseMessage, SystemMessage, HumanMessage, messages_to_dict, messages_from_dict
 
@@ -11,6 +11,7 @@ log = logging.getLogger(__name__)
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
 
 class ChatSession:
     def __init__(self, session_id: str):

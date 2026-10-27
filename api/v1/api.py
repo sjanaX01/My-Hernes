@@ -1,9 +1,10 @@
 import os
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 import json
 import logging
 from datetime import datetime, timezone
+from typing import Type
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,8 +12,10 @@ from pydantic import BaseModel, Field
 
 from config import Settings as st
 from myhernes.core.agent import AIAgent, text_of
-from myhernes.providers.registry import register
-from myhernes.session import create_session, load_session
+from myhernes.providers.base import ChatProvider
+from myhernes.providers.registry import provider_registry
+
+from myhernes.session import ChatSession, create_session, load_session
 from myhernes.tools.utils.registry import ToolRegistry
 from myhernes.tools.web import WebSearchTool
 from fastapi.responses import StreamingResponse
@@ -32,10 +35,15 @@ SESSION_DIRECTORY = Path(st.sessions_dir)
 
 
 class MessageBody(BaseModel):
-    message: str = Field(min_length=1)
+    # Automatically generates a UUID string on the backend if not provided
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    text: str = Field(min_length=1)
     session_id: UUID | None = None
-    provider_id: str | None = None
-    model: str | None = None
+    provider_id: str
+    model_id: str
+    thinking_effort: str | None = None
+    previous_msg_id: str | None = None
+    next_msg_id: str | None = None
 
 
 class SessionSummary(BaseModel):
@@ -45,6 +53,12 @@ class SessionSummary(BaseModel):
     message_count: int
     provider_id: str
     model: str
+    
+
+
+class SessionModelBody(BaseModel):
+    provider_id: str = Field(min_length=1)
+    model: str = Field(min_length=1)
 
 
 class SessionListResponse(BaseModel):
@@ -56,25 +70,46 @@ def _session_path(session_id: UUID) -> Path:
     return SESSION_DIRECTORY / f"{session_id}.json"
 
 
-def _select_session_model(session, data: MessageBody):
-    provider_id = data.provider_id or session.provider_id or st.provider
-    model_name = data.model or session.model or st.model
-    spec = get_provider_spec(provider_id)
-    if spec is None:
-        raise HTTPException(status_code=404, detail="Unknown provider")
+def _require_provider(provider_id: str) -> Type[ChatProvider]:
+    """Looks up a provider class, turning registry 'unknown provider' errors into 404."""
+    try:
+        return provider_registry.get_class(provider_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=f"Unknown provider '{provider_id}'") from exc
+
+
+def _validate_model(spec: Type[ChatProvider], model_id: str) -> None:
+    if not isinstance(model_id, str) or not model_id.strip():
+        raise HTTPException(status_code=422, detail="A model must be selected")
+    if spec.models and not spec.has_model(model_id):
+        raise HTTPException(404, detail=f"Unknown model '{model_id}' for {spec.name}")
+
+
+def _select_model(
+    session: ChatSession,
+    provider_id: str | None = None,
+    model_id: str | None = None,
+) -> ChatProvider:
+
+    provider_id = provider_id or session.provider_id or st.provider
+    model_id = model_id or session.model or st.model
+    spec = _require_provider(provider_id)
     if not spec.is_configured():
         raise HTTPException(status_code=409, detail=f"{spec.name} is not configured")
-    if not model_name.strip():
-        raise HTTPException(status_code=422, detail="A model must be selected")
+    _validate_model(spec, model_id)
     session.provider_id = provider_id
-    session.model = model_name
+    session.model = model_id
     session.save_session()
-    return create_chat_provider(provider_id, model_name)
+    try:
+        return provider_registry.get(provider_id, model_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
 
 
 @app.post("/v1/completion")
@@ -86,17 +121,21 @@ def get_agent_reply(data: MessageBody):
             raise HTTPException(status_code=404, detail="Session not found")
         session = load_session(str(data.session_id))
 
-    provider = _select_session_model(session, data)
-    # Terminal approvals currently use input(), so keep that interactive tool
-    # out of HTTP requests until approvals can be handled by the frontend.
+    provider = _select_model(session, data.provider_id, data.model_id)
+    
     agent = AIAgent(provider, registry, st.system_prompt)
-    agent_reply = agent.turn(data.message, session)
+    agent_reply = agent.turn(data.text, session)
 
     return {
+        "id": str(uuid4()),          
+        "user_message_id": data.id,  
         "session_id": session.id,
-        "reply": text_of(agent_reply.content).strip(),
+        "content": text_of(agent_reply.content).strip(),
         "provider_id": session.provider_id,
         "model": session.model,
+        "usage_metadata": getattr(agent_reply, "usage_metadata", None),
+        "type": "ai",
+        "reply_to": data.id,
     }
 
 
@@ -133,22 +172,20 @@ def get_session_history(session_id: UUID):
     }
 
 
-
-
 @app.post("/v1/completion/stream")
 async def StreamAgentReply(data: MessageBody):
     if data.session_id is None:
-            session = create_session()
+        session = create_session()
     else:
         if not _session_path(data.session_id).is_file():
             raise HTTPException(status_code=404, detail="Session not found")
         session = load_session(str(data.session_id))
         
-    provider = _select_session_model(session, data)
+    provider = _select_model(session, data.provider_id, data.model_id)
     agent = AIAgent(provider, registry, st.system_prompt)
     
     def event_generator():
-        for text_chunk in agent.stream_turn(data.message, session):
+        for text_chunk in agent.stream_turn(data.text, session):
             payload = json.dumps({"text": text_chunk})
             yield f"data: {payload}\n\n"
         yield "data: [DONE]\n\n"
@@ -162,6 +199,7 @@ async def StreamAgentReply(data: MessageBody):
             "X-Accel-Buffering": "no",
         },
     )
+    
 @app.get("/v1/sessions", response_model=SessionListResponse)
 def get_all_sessions():
     if not SESSION_DIRECTORY.is_dir():
@@ -222,22 +260,21 @@ def get_all_sessions():
 
 @app.get("/v1/providers")
 def get_providers():
+    """Lists every registered provider (id + name) with its live .env status."""
     return {
-        "providers": list_providers(),
+        "providers": [
+            {
+                "provider_id": provider.id,
+                "name": provider.name,
+                "configured": provider.is_configured,
+                "env_key": provider.env_key,
+                "base_url": provider.base_url,
+                "models" : provider.get_available_models()
+            }
+            for provider in provider_registry.get_all_providers()
+        ],
         "default_provider_id": st.provider,
         "default_model": st.model,
     }
 
 
-@app.get("/v1/providers/{provider_id}/models")
-def get_provider_models(provider_id: str):
-    spec = get_provider_spec(provider_id)
-    if spec is None:
-        raise HTTPException(status_code=404, detail="Unknown provider")
-    if not spec.is_configured():
-        raise HTTPException(status_code=409, detail=f"{spec.name} is not configured")
-    try:
-        return {"provider_id": provider_id, "models": FetchModels(provider_id)}
-    except Exception as exc:
-        logger.warning("Model listing failed for provider %s: %s", provider_id, exc)
-        raise HTTPException(status_code=502, detail=f"Could not load models for {spec.name}") from exc

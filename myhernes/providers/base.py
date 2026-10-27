@@ -1,11 +1,13 @@
 import os
 from abc import ABC, abstractmethod
-from typing import ClassVar, Iterator, List, Optional, Sequence
+from typing import ClassVar, Iterator, List, Optional, Sequence, cast
 from dotenv import load_dotenv
 from pydantic import BaseModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.tools import BaseTool
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.runnables import Runnable
+from langchain_core.language_models.base import LanguageModelInput
 
 load_dotenv()
 
@@ -19,7 +21,7 @@ log = logging.getLogger(__name__)
 class ModelInfo(BaseModel):
     id: str
     name: str
-    context_window: int = 128000
+    context_window: Optional[int] = None
 
 
 class ProviderStatus(BaseModel):
@@ -43,8 +45,9 @@ class ChatProvider(ABC):
     env_key: ClassVar[str]
     models: ClassVar[List[ModelInfo]] = []
 
-    def __init__(self, model_name: str) -> None:
-        self.model_name = model_name
+    def __init__(self, model_id: str) -> None:
+        self.model_id = model_id
+        # self._model: Optional[BaseChatModel]
         super().__init__()
 
     # --- Class-level Introspection (Used by GET endpoints before instantiation) ---
@@ -72,9 +75,12 @@ class ChatProvider(ABC):
         )
 
     @classmethod
-    def available_models(cls) -> List[ModelInfo]:
+    def get_available_models(cls) -> List[ModelInfo]:
         """Returns all models registered under this provider formatted for the UI."""
-        raise NotImplementedError
+        if not cls.get_api_key():
+            raise ValueError("API_KEY environment variable is not configured. "
+        "Please set API_KEY before running the application.")
+        return cls.models
 
     @classmethod
     def has_model(cls, model_id: str) -> bool:
@@ -83,21 +89,24 @@ class ChatProvider(ABC):
 
     # --- Instance-level Runtime Methods (Used during active Chat Session) ---
 
-    @abstractmethod
+    
+    def _bound(self, tools: Sequence[BaseTool]) -> Runnable[LanguageModelInput, AIMessage] | BaseChatModel:
+        model = self.get_model()
+        return model.bind_tools(list(tools)) if tools else model
+
     def stream(
         self,
         messages: list[BaseMessage],
         tools: Sequence[BaseTool] = (),
     ) -> Iterator[AIMessageChunk]:
-        ...
+        yield from cast(Iterator[AIMessageChunk], self._bound(tools).stream(messages))
 
-    @abstractmethod
     def invoke(
         self,
         messages: list[BaseMessage],
         tools: Sequence[BaseTool] = (),
     ) -> AIMessage:
-        ...
+        return self._bound(tools).invoke(messages)
 
     @abstractmethod
     def get_model(self) -> BaseChatModel:

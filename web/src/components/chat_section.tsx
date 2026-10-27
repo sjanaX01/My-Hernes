@@ -122,9 +122,6 @@ export default function ChatSection({
         <MessageScrollerContent className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-end gap-7 py-8 sm:py-10">
           {visibleMessages.length === 0 && !isSending && (
             <div className="my-auto flex flex-col items-center justify-center px-4 py-12 text-center">
-              <span className="flex size-12 items-center justify-center rounded-2xl border border-border bg-card text-foreground shadow-sm">
-                <Sparkles className="size-5" />
-              </span>
               <h1 className="mt-5 text-xl font-semibold tracking-tight sm:text-2xl">
                 What can I help you with?
               </h1>

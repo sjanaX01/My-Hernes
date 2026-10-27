@@ -47,7 +47,9 @@ import {
 } from "@/components/ui/sidebar";
 
 const THEME_STORAGE_KEY = "myhernes.theme";
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
+const API_BASE_URL = (
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
+).replace(/\/$/, "");
 
 type SessionSummary = {
   session_id: string;
@@ -91,7 +93,11 @@ function SessionLinks({ sessions }: { sessions: SessionSummary[] }) {
   return sessions.map((session) => (
     <SidebarMenuSubItem key={session.session_id}>
       <SidebarMenuSubButton
-        render={<Link href={`/?session_id=${encodeURIComponent(session.session_id)}`} />}
+        render={
+          <Link
+            href={`/?session_id=${encodeURIComponent(session.session_id)}`}
+          />
+        }
         isActive={activeSessionId === session.session_id}
         title={session.name}
       >
@@ -115,7 +121,10 @@ function ThemeToggle() {
     const nextIsDark = !isDark;
     setIsDark(nextIsDark);
     document.documentElement.classList.toggle("dark", nextIsDark);
-    window.localStorage.setItem(THEME_STORAGE_KEY, nextIsDark ? "dark" : "light");
+    window.localStorage.setItem(
+      THEME_STORAGE_KEY,
+      nextIsDark ? "dark" : "light",
+    );
   };
 
   const ThemeIcon = isDark ? Sun : Moon;
@@ -146,7 +155,8 @@ export function AppSidebar() {
         const response = await fetch(`${API_BASE_URL}/v1/sessions`, {
           signal: controller.signal,
         });
-        if (!response.ok) throw new Error(`Session request failed (${response.status}).`);
+        if (!response.ok)
+          throw new Error(`Session request failed (${response.status}).`);
 
         const data: { sessions?: SessionSummary[] } = await response.json();
         setSessions(Array.isArray(data.sessions) ? data.sessions : []);
@@ -162,52 +172,7 @@ export function AppSidebar() {
   }, []);
 
   return (
-    <Sidebar collapsible="icon" className="border-sidebar-border">
-      {/* <SidebarHeader className="px-3 pb-3 pt-4">
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <SidebarMenuButton
-                    size="lg"
-                    className="rounded-sm px-2 hover:bg-sidebar-accent/70"
-                    tooltip="MyHernes workspace"
-                  />
-                }
-              >
-                <span className="flex min-w-0 flex-col items-start gap-0.5 text-left">
-                  <span className="truncate text-sm font-semibold tracking-tight">
-                    MyHernes
-                  </span>
-                  <span className="truncate text-[11px] text-sidebar-foreground/55">
-                    Personal workspace
-                  </span>
-                </span>
-                <ChevronDown className="ml-auto size-4 text-sidebar-foreground/50" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="start"
-                side="bottom"
-                className="w-60"
-              >
-                <DropdownMenuItem>
-                  <Command />
-                  MyHernes workspace
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem render={<Link href="/account" />}>
-                  <Settings2 />
-                  Workspace settings
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarHeader> */}
-
-      <SidebarSeparator className="mx-0" />
-
+    <Sidebar collapsible="icon" className="border-sidebar-border ">
       <SidebarContent className="gap-0 px-2 py-3">
         <SidebarGroup className="p-0">
           <SidebarGroupLabel className="px-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-sidebar-foreground/45">
@@ -244,21 +209,29 @@ export function AppSidebar() {
                   <SidebarMenuSub className="mt-1 border-sidebar-border/70">
                     {isLoadingSessions ? (
                       <SidebarMenuSubItem>
-                        <span className="px-2 py-1.5 text-xs text-sidebar-foreground/50">Loading chats…</span>
+                        <span className="px-2 py-1.5 text-xs text-sidebar-foreground/50">
+                          Loading chats…
+                        </span>
                       </SidebarMenuSubItem>
                     ) : sessionsError ? (
                       <SidebarMenuSubItem>
-                        <span className="px-2 py-1.5 text-xs text-sidebar-foreground/50">Couldn’t load chats</span>
+                        <span className="px-2 py-1.5 text-xs text-sidebar-foreground/50">
+                          Couldn’t load chats
+                        </span>
                       </SidebarMenuSubItem>
                     ) : sessions.length === 0 ? (
                       <SidebarMenuSubItem>
-                        <span className="px-2 py-1.5 text-xs text-sidebar-foreground/50">No chats yet</span>
+                        <span className="px-2 py-1.5 text-xs text-sidebar-foreground/50">
+                          No chats yet
+                        </span>
                       </SidebarMenuSubItem>
                     ) : (
                       <Suspense
                         fallback={
                           <SidebarMenuSubItem>
-                            <span className="px-2 py-1.5 text-xs text-sidebar-foreground/50">Loading chats…</span>
+                            <span className="px-2 py-1.5 text-xs text-sidebar-foreground/50">
+                              Loading chats…
+                            </span>
                           </SidebarMenuSubItem>
                         }
                       >

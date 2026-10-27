@@ -5,6 +5,7 @@ from langchain.chat_models import init_chat_model
 
 from .base import ChatProvider, ModelInfo
 from .registry import register
+from langchain_core.language_models.chat_models import BaseChatModel
 
 
 @register
@@ -41,7 +42,7 @@ class AzureOpenAIProvider(ChatProvider):
         )
 
     @classmethod
-    def available_models(cls) -> list[ModelInfo]:
+    def get_available_models(cls) -> list[ModelInfo]:
         api_key = cls.get_api_key()
         endpoint = cls._endpoint()
         if not api_key or not endpoint:
@@ -63,3 +64,5 @@ class AzureOpenAIProvider(ChatProvider):
             for item in response.json().get("data", [])
             if item.get("id")
         ]
+    def get_model(self) -> BaseChatModel:
+        return self._model
