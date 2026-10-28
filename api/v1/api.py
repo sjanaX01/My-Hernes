@@ -180,9 +180,13 @@ async def StreamAgentReply(data: MessageBody):
     agent = AIAgent(provider, registry, st.system_prompt)
     
     def event_generator():
-        for text_chunk in agent.stream_turn(data.text, session):
-            payload = json.dumps({"text": text_chunk})
-            yield f"data: {payload}\n\n"
+        yield f"data: {json.dumps({'type': 'session', 'session_id': str(session.id)})}\n\n"
+        try:
+            for text_chunk in agent.stream_turn(data.text, session):
+                yield f"data: {json.dumps({'type': 'text', 'text': text_chunk})}\n\n"
+        except Exception as exc:
+            logger.exception("stream failed")
+            yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"
         yield "data: [DONE]\n\n"
     
     return StreamingResponse(

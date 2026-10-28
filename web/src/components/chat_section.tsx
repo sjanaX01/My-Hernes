@@ -22,7 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Bubble, BubbleContent } from "./ui/bubble";
-import { Message, MessageContent } from "./ui/message";
+import { Message, MessageContent, MessageFooter } from "./ui/message";
 import {
   MessageScrollerContent,
   MessageScrollerItem,
@@ -147,15 +147,15 @@ export default function ChatSection({
                 >
                   <MessageContent className="gap-1.5">
                     <Bubble variant={isUser ? "muted" : "ghost"}>
-                      <BubbleContent className="px-4 py-3 text-[15px] leading-7">
-                        <div className="[&_a]:text-primary [&_a]:underline [&_a]:underline-offset-4 [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.9em] [&_li]:my-1 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-xl [&_pre]:bg-muted [&_pre]:p-3 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5">
+                      <BubbleContent className="">
+                        <div className="">
                           <Markdown>{message.content}</Markdown>
                         </div>
                       </BubbleContent>
                     </Bubble>
 
                     {!isUser && (
-                      <div className="flex items-center gap-0.5 pl-1 text-muted-foreground opacity-100 transition-opacity sm:opacity-0 sm:group-hover/assistant-message:opacity-100 sm:group-focus-within/assistant-message:opacity-100">
+                      <MessageFooter className="flex items-center gap-0.5 pl-1 text-muted-foreground opacity-100 transition-opacity sm:group-hover/assistant-message:opacity-100 sm:group-focus-within/assistant-message:opacity-100">
                         <Button
                           type="button"
                           variant="ghost"
@@ -243,7 +243,7 @@ export default function ChatSection({
                             </DropdownMenuItem>
                           </DropdownMenuContent>
                         </DropdownMenu>
-                      </div>
+                      </MessageFooter>
                     )}
                   </MessageContent>
                 </Message>
