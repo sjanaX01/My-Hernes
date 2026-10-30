@@ -1,39 +1,60 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import Markdown from "react-markdown";
+import React, { useEffect, useState } from "react";
+import { Markdown } from "@tanstack/markdown/react";
 import {
   Check,
   Copy,
   MoreHorizontal,
   Share2,
-
   ThumbsDown,
   ThumbsUp,
   Volume2,
   VolumeX,
+  CircleCheckIcon,
+  LoaderCircleIcon,
+  CircleAlertIcon,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Bubble, BubbleContent } from "./ui/bubble";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Bubble, BubbleContent } from "./ui/bubble";
-import { Message, MessageContent, MessageFooter } from "./ui/message";
+import { Message, MessageContent, MessageFooter } from "@/components/ui/message";
 import {
   MessageScrollerContent,
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
-} from "./ui/message-scroller";
+} from "@/components/ui/message-scroller";
+import {
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "@/components/ui/trace";
+import { CodeBlock, CodeBlockContent } from "./ui/code-block";
 
-type ChatMessageData = {
+export type ToolStep = {
+  id: string;
+  name: string;
+  args?: Record<string, unknown>;
+  output?: string;
+  status: "running" | "done" | "error";
+};
+
+export type ChatMessageData = {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
+  tools?: ToolStep[];
 };
 
 type ChatSectionProps = {
@@ -114,30 +135,21 @@ export default function ChatSection({
     }));
   };
 
-  const visibleMessages = messages.filter((message) => !hiddenIds.has(message.id));
+  const visibleMessages = messages.filter(
+    (message) => !hiddenIds.has(message.id),
+  );
+  const lastId = visibleMessages[visibleMessages.length - 1]?.id;
 
   return (
     <MessageScrollerProvider autoScroll>
       <MessageScrollerViewport className="mx-auto h-full w-full max-w-4xl overflow-y-auto bg-background px-4 text-foreground scrollbar-none sm:px-6 [&::-webkit-scrollbar]:hidden">
         <MessageScrollerContent className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-end gap-7 py-8 sm:py-10">
-          {visibleMessages.length === 0 && !isSending && (
-            <div className="my-auto flex flex-col items-center justify-center px-4 py-12 text-center">
-              <h1 className="mt-5 text-xl font-semibold tracking-tight sm:text-2xl">
-                What can I help you with?
-              </h1>
-              <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">
-                Ask a question, work through an idea, or start drafting something new.
-              </p>
-              <div className="mt-6 flex flex-wrap justify-center gap-2 text-xs text-muted-foreground">
-                <span className="rounded-full border border-border bg-card/70 px-3 py-1.5">Explain a concept</span>
-                <span className="rounded-full border border-border bg-card/70 px-3 py-1.5">Help me write</span>
-                <span className="rounded-full border border-border bg-card/70 px-3 py-1.5">Explore an idea</span>
-              </div>
-            </div>
-          )}
-
           {visibleMessages.map((message) => {
             const isUser = message.role === "user";
+            // The assistant message currently being streamed in.
+            const isStreaming = !isUser && isSending && message.id === lastId;
+            const hasTools = !!message.tools?.length;
+            const isWaiting = isStreaming && !message.content && !hasTools;
 
             return (
               <MessageScrollerItem key={message.id} scrollAnchor={isUser}>
@@ -146,24 +158,76 @@ export default function ChatSection({
                   className={!isUser ? "group/assistant-message" : undefined}
                 >
                   <MessageContent className="gap-1.5">
-                    <Bubble variant={isUser ? "muted" : "ghost"}>
-                      <BubbleContent className="">
-                        <div className="">
-                          <Markdown>{message.content}</Markdown>
-                        </div>
-                      </BubbleContent>
-                    </Bubble>
+                    {!isUser && hasTools && (
+                      <Trace>
+                        {message.tools!.map((tool) => (
+                          <Step
+                            key={tool.id}
+                            status={tool.status === "done" ? undefined : tool.status}
+                            title={`${
+                              tool.status === "running"
+                                ? "Running"
+                                : tool.status === "error"
+                                  ? "Failed"
+                                  : "Ran"
+                            } ${tool.name}`}
+                          >
+                            {tool.output ? (
+                              <CodeBlock
+                                size="sm"
+                                variant={
+                                  tool.status === "error" ? "destructive" : undefined
+                                }
+                              >
+                                <CodeBlockContent wrap className="max-h-64">
+                                  {tool.output}
+                                </CodeBlockContent>
+                              </CodeBlock>
+                            ) : null}
+                          </Step>
+                        ))}
+                      </Trace>
+                    )}
 
-                    {!isUser && (
+                    {/* Waiting for the first token */}
+                    {isWaiting && (
+                      <div
+                        className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground"
+                        role="status"
+                        aria-live="polite"
+                      >
+                        <LoaderCircleIcon className="size-4 animate-spin" />
+                        Thinking…
+                      </div>
+                    )}
+
+                    {/* Message text (skipped while empty) */}
+                    {(isUser || message.content) && (
+                      <Bubble variant={isUser ? "muted" : "ghost"}>
+                        <BubbleContent>
+                          <Markdown>{message.content}</Markdown>
+                        </BubbleContent>
+                      </Bubble>
+                    )}
+
+                    {!isUser && !isSending && message.content && (
                       <MessageFooter className="flex items-center gap-0.5 pl-1 text-muted-foreground opacity-100 transition-opacity sm:group-hover/assistant-message:opacity-100 sm:group-focus-within/assistant-message:opacity-100">
                         <Button
                           type="button"
                           variant="ghost"
                           size="icon-xs"
-                          onClick={() => void copyText(message.id, message.content)}
+                          onClick={() =>
+                            void copyText(message.id, message.content)
+                          }
                           className="rounded-md text-muted-foreground hover:text-foreground"
-                          aria-label={copiedId === message.id ? "Copied response" : "Copy response"}
-                          title={copiedId === message.id ? "Copied" : "Copy response"}
+                          aria-label={
+                            copiedId === message.id
+                              ? "Copied response"
+                              : "Copy response"
+                          }
+                          title={
+                            copiedId === message.id ? "Copied" : "Copy response"
+                          }
                         >
                           {copiedId === message.id ? (
                             <Check className="size-3.5 text-emerald-500" />
@@ -176,8 +240,16 @@ export default function ChatSection({
                           variant="ghost"
                           size="icon-xs"
                           onClick={() => toggleFeedback(message.id, "liked")}
-                          className={feedback[message.id] === "liked" ? "text-emerald-500" : "text-muted-foreground hover:text-foreground"}
-                          aria-label={feedback[message.id] === "liked" ? "Remove positive feedback" : "Give positive feedback"}
+                          className={
+                            feedback[message.id] === "liked"
+                              ? "text-emerald-500"
+                              : "text-muted-foreground hover:text-foreground"
+                          }
+                          aria-label={
+                            feedback[message.id] === "liked"
+                              ? "Remove positive feedback"
+                              : "Give positive feedback"
+                          }
                           title="Helpful"
                         >
                           <ThumbsUp className="size-3.5" />
@@ -187,7 +259,11 @@ export default function ChatSection({
                           variant="ghost"
                           size="icon-xs"
                           onClick={() => toggleFeedback(message.id, "disliked")}
-                          className={feedback[message.id] === "disliked" ? "text-destructive" : "text-muted-foreground hover:text-foreground"}
+                          className={
+                            feedback[message.id] === "disliked"
+                              ? "text-destructive"
+                              : "text-muted-foreground hover:text-foreground"
+                          }
                           aria-label="Give negative feedback"
                           title="Not helpful"
                         >
@@ -197,10 +273,24 @@ export default function ChatSection({
                           type="button"
                           variant="ghost"
                           size="icon-xs"
-                          onClick={() => handleSpeak(message.id, message.content)}
-                          className={speakingId === message.id ? "text-primary" : "text-muted-foreground hover:text-foreground"}
-                          aria-label={speakingId === message.id ? "Stop reading response" : "Read response aloud"}
-                          title={speakingId === message.id ? "Stop reading" : "Read aloud"}
+                          onClick={() =>
+                            handleSpeak(message.id, message.content)
+                          }
+                          className={
+                            speakingId === message.id
+                              ? "text-primary"
+                              : "text-muted-foreground hover:text-foreground"
+                          }
+                          aria-label={
+                            speakingId === message.id
+                              ? "Stop reading response"
+                              : "Read response aloud"
+                          }
+                          title={
+                            speakingId === message.id
+                              ? "Stop reading"
+                              : "Read aloud"
+                          }
                         >
                           {speakingId === message.id ? (
                             <VolumeX className="size-3.5" />
@@ -234,9 +324,16 @@ export default function ChatSection({
                           >
                             <MoreHorizontal className="size-3.5" />
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align="start" className="border-border bg-popover text-popover-foreground">
+                          <DropdownMenuContent
+                            align="start"
+                            className="border-border bg-popover text-popover-foreground"
+                          >
                             <DropdownMenuItem
-                              onClick={() => setHiddenIds((previous) => new Set(previous).add(message.id))}
+                              onClick={() =>
+                                setHiddenIds((previous) =>
+                                  new Set(previous).add(message.id),
+                                )
+                              }
                               className="cursor-pointer text-destructive focus:bg-destructive/10 focus:text-destructive"
                             >
                               Hide response
@@ -250,25 +347,48 @@ export default function ChatSection({
               </MessageScrollerItem>
             );
           })}
-
-          {isSending && (
-            <MessageScrollerItem key="assistant-pending">
-              <Message align="start">
-                <MessageContent>
-                  <Bubble variant="ghost">
-                    <BubbleContent className="flex items-center gap-1.5 py-2 text-muted-foreground">
-                      <span className="size-1.5 animate-pulse rounded-full bg-current" />
-                      <span className="size-1.5 animate-pulse rounded-full bg-current [animation-delay:120ms]" />
-                      <span className="size-1.5 animate-pulse rounded-full bg-current [animation-delay:240ms]" />
-                      <span className="sr-only">MyHernes is responding</span>
-                    </BubbleContent>
-                  </Bubble>
-                </MessageContent>
-              </Message>
-            </MessageScrollerItem>
-          )}
         </MessageScrollerContent>
       </MessageScrollerViewport>
     </MessageScrollerProvider>
   );
+}
+
+function Step({
+  title,
+  status,
+  defaultOpen,
+  children,
+}: {
+  title: string;
+  status?: "running" | "error";
+  defaultOpen?: boolean;
+  children?: React.ReactNode;
+}) {
+  const line = (
+    <TraceLine status={status}>
+      <TraceIcon>
+        <StatusIcon status={status} />
+      </TraceIcon>
+      <TraceTitle>{title}</TraceTitle>
+    </TraceLine>
+  );
+
+  if (!children) {
+    return line;
+  }
+
+  return (
+    <TraceCollapsible defaultOpen={defaultOpen}>
+      <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>{children}</TraceCollapsibleContent>
+    </TraceCollapsible>
+  );
+}
+
+function StatusIcon({ status }: { status?: "running" | "error" }) {
+  if (status === "running") {
+    return <LoaderCircleIcon className="animate-spin" />;
+  }
+
+  return status === "error" ? <CircleAlertIcon /> : <CircleCheckIcon />;
 }

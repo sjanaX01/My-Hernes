@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import ChatSection from "./chat_section";
+import type { ChatMessageData, ToolStep } from "./chat_section";
 import ChatInputSection from "./chat_input";
 import type { ChatInputPayload } from "./chat_input";
 
@@ -11,7 +12,9 @@ const API_BASE_URL = (
 ).replace(/\/$/, "");
 const SESSION_STORAGE_KEY = "myhernes.sessionId";
 
-type ChatMessage = { id: string; role: "user" | "assistant"; content: string };
+type ChatMessage = Omit<ChatMessageData, "role"> & {
+  role: "user" | "assistant";
+};
 type ChatUIProps = { activeSessionId?: string | null };
 
 export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
@@ -25,11 +28,23 @@ export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
     null,
   );
   const [sessionModel, setSessionModel] = useState<string | null>(null);
+
+  // Set when a stream creates a new session, so the history effect doesn't
+  // wipe the messages we are streaming into when the URL changes.
   const skipLoadRef = useRef<string | null>(null);
+
   useEffect(() => {
     let cancelled = false;
 
     async function loadHistory() {
+      // This session was just created by a stream; local state is already correct.
+      if (activeSessionId && skipLoadRef.current === activeSessionId) {
+        skipLoadRef.current = null;
+        setSessionId(activeSessionId);
+        setIsHistoryLoading(false);
+        return;
+      }
+
       setIsHistoryLoading(true);
       setError("");
 
@@ -92,10 +107,14 @@ export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
     setMessages((prev) => [
       ...prev,
       { id: `user-${crypto.randomUUID()}`, role: "user", content: message },
-      { id: aiId, role: "assistant", content: "" }, // empty bubble we will fill
+      { id: aiId, role: "assistant", content: "", tools: [] }, // filled as the stream arrives
     ]);
     setIsSending(true);
     setError("");
+
+    // Update the assistant message that is being streamed.
+    const updateAi = (fn: (m: ChatMessage) => ChatMessage) =>
+      setMessages((prev) => prev.map((m) => (m.id === aiId ? fn(m) : m)));
 
     try {
       const response = await fetch(`${API_BASE_URL}/v1/completion/stream`, {
@@ -109,11 +128,13 @@ export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
         }),
       });
 
-      // errors come back as normal JSON; success is a stream
+      // Errors come back as normal JSON; success is a stream.
       if (!response.ok || !response.body) {
         const err = await response.json().catch(() => ({}));
         throw new Error(
-          err.detail || `Chat request failed (${response.status}).`,
+          typeof err.detail === "string"
+            ? err.detail
+            : `Chat request failed (${response.status}).`,
         );
       }
 
@@ -140,34 +161,69 @@ export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
             break;
           }
 
-          const evt = JSON.parse(payload);
+          let evt;
+          try {
+            evt = JSON.parse(payload);
+          } catch {
+            continue; // skip malformed lines instead of aborting the stream
+          }
 
           if (evt.type === "session") {
-            skipLoadRef.current = evt.session_id; // must be set BEFORE router.replace
             setSessionId(evt.session_id);
             setSessionProviderId(evt.provider_id || provider_id);
             setSessionModel(evt.model || model);
             window.localStorage.setItem(SESSION_STORAGE_KEY, evt.session_id);
             if (!activeSessionId) {
+              skipLoadRef.current = evt.session_id; // must be set BEFORE router.replace
               router.replace(
                 `/?session_id=${encodeURIComponent(evt.session_id)}`,
               );
             }
-          } else if (evt.type === "text") {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === aiId ? { ...m, content: m.content + evt.text } : m,
+          } else if (evt.type === "text" || evt.type === "text_delta") {
+            const chunk: string = evt.data?.text ?? "";
+            if (chunk) {
+              updateAi((m) => ({ ...m, content: m.content + chunk }));
+            }
+          } else if (evt.type === "tool_start") {
+            const d = evt.data ?? {};
+            const step: ToolStep = {
+              id: d.id,
+              name: d.name,
+              args: d.args,
+              status: "running",
+            };
+            updateAi((m) => ({ ...m, tools: [...(m.tools ?? []), step] }));
+          } else if (evt.type === "tool_end") {
+            const d = evt.data ?? {};
+            updateAi((m) => ({
+              ...m,
+              tools: m.tools?.map((t) =>
+                t.id === d.id
+                  ? {
+                      ...t,
+                      output: d.output,
+                      status: d.is_error ? "error" : "done",
+                    }
+                  : t,
               ),
-            );
+            }));
+          } else if (evt.type === "step_limit") {
+            setError("Stopped after too many tool steps.");
           } else if (evt.type === "error") {
-            throw new Error(evt.message);
+            throw new Error(
+              evt.message ?? evt.data?.message ?? "The stream failed.",
+            );
           }
+          // "turn_complete" needs no handling: text has already streamed in.
         }
       }
     } catch (sendError) {
-      // drop the empty assistant bubble if nothing arrived
+      // Drop the assistant bubble if nothing arrived for it.
       setMessages((prev) =>
-        prev.filter((m) => !(m.id === aiId && m.content === "")),
+        prev.filter(
+          (m) =>
+            !(m.id === aiId && m.content === "" && !m.tools?.length),
+        ),
       );
       setError(
         sendError instanceof Error
@@ -178,7 +234,6 @@ export default function ChatUI({ activeSessionId = null }: ChatUIProps) {
       setIsSending(false);
     }
   };
-
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background text-foreground">

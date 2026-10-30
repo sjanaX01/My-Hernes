@@ -182,8 +182,11 @@ async def StreamAgentReply(data: MessageBody):
     def event_generator():
         yield f"data: {json.dumps({'type': 'session', 'session_id': str(session.id)})}\n\n"
         try:
-            for text_chunk in agent.call_evnets(data.text, session):
-                yield f"data: {text_chunk.to_dict()}\n\n"
+            for event in agent.call_evnets(data.text, session):
+                payload = event.to_dict()
+                if event.type == "text_delta":
+                    payload["type"] = "text"
+                yield f"data: {json.dumps(payload)}\n\n"
         except Exception as exc:
             logger.exception("stream failed")
             yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"
