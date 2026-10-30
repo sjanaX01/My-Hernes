@@ -119,7 +119,7 @@ def get_agent_reply(data: MessageBody):
     provider = _select_model(session, data.provider_id, data.model_id)
     
     agent = AIAgent(provider, registry, st.system_prompt)
-    agent_reply = agent.turn(data.text, session)
+    agent_reply = agent.call(data.text, session)
 
     return {
         "id": str(uuid4()),          
@@ -182,8 +182,8 @@ async def StreamAgentReply(data: MessageBody):
     def event_generator():
         yield f"data: {json.dumps({'type': 'session', 'session_id': str(session.id)})}\n\n"
         try:
-            for text_chunk in agent.stream_turn(data.text, session):
-                yield f"data: {json.dumps({'type': 'text', 'text': text_chunk})}\n\n"
+            for text_chunk in agent.call_evnets(data.text, session):
+                yield f"data: {text_chunk.to_dict()}\n\n"
         except Exception as exc:
             logger.exception("stream failed")
             yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"

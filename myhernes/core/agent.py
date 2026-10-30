@@ -1,11 +1,19 @@
-from dataclasses import dataclass, asdict
+import logging
+from dataclasses import asdict, dataclass
 from typing import Any, Generator, Literal
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage, BaseMessage, SystemMessage
-from myhernes.session import create_session, ChatSession, load_session
+
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from myhernes.providers.base import ChatProvider
+from myhernes.session import ChatSession, create_session, load_session
 from myhernes.tools.utils.registry import ToolRegistry
 
-import logging
 log = logging.getLogger(__name__)
 
 MAX_STEPS = 15
@@ -24,8 +32,6 @@ EventType = Literal[
 
 @dataclass
 class AgentEvent:
-    """Structured event emitted by the agent loop (Codex / Hermes pattern).
-    Both the CLI and FastAPI SSE consume these same events."""
     type: EventType
     data: dict[str, Any]
 
@@ -33,7 +39,7 @@ class AgentEvent:
         return asdict(self)
 
 
-def _short(obj, n: int = 200) -> str:
+def _short(obj: Any, n: int = 200) -> str:
     s = str(obj)
     return s if len(s) <= n else s[:n] + f"...(+{len(s) - n})"
 
@@ -47,76 +53,89 @@ def _truncate_tool_output(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
     return f"{text[:half]}\n\n...[truncated {omitted} chars]...\n\n{text[-half:]}"
 
 
-def text_of(content) -> str:
+def text_of(content: Any) -> str:
     """Extracts plain string from string or block-list content."""
     if isinstance(content, str):
         return content
-    return "".join(
-        b.get("text", "") if isinstance(b, dict) else str(b) for b in content
-    )
+    if isinstance(content, list):
+        return "".join(
+            b.get("text", "") if isinstance(b, dict) else str(b) for b in content
+        )
+    return str(content)
 
 
 class AIAgent:
-    def __init__(self, provider: ChatProvider, tools: ToolRegistry, system_prompt: str):
+    def __init__(
+        self, provider: ChatProvider, tools: ToolRegistry, system_prompt: str = ""
+    ):
         self.provider = provider
         self.tools = tools
+        self.system_prompt = system_prompt
 
     def _generate(
-        self, messages
-    ) -> Generator[AgentEvent, None, AIMessage]:
-        """Streams a single LLM call, yielding `text_delta` events and returning
-        the merged AIMessage (including tool_calls and usage_metadata)."""
-        full: AIMessageChunk | None = None
-
+        self, messages: list[BaseMessage]
+    ) -> Generator[AIMessageChunk, None, None]:
+        """Pure LLM stream: yields raw AIMessageChunk objects from the provider."""
         for chunk in self.provider.stream(messages, tools=self.tools.all()):
-            text = text_of(chunk.content)
-            if text:
-                yield AgentEvent(type="text_delta", data={"text": text})
-            full = chunk if full is None else full + chunk
-            log.debug("usage: %s", getattr(full, "usage_metadata", None))
+            yield chunk
 
-        if full is None:
-            raise RuntimeError("Model returned no output")
-
-        chunk_data = full.model_dump()
-        chunk_data["type"] = "ai"
-        chunk_data["content"] = text_of(full.content)
-        return AIMessage(
-            **chunk_data
-        )
-
-    def run_events(
+    def call_evnets(
         self, user_message: str, session: ChatSession
-    ) -> Generator[AgentEvent, None, AIMessage | None]:
-        checkpoint = len(session.messages)  # Taken BEFORE appending HumanMessage
+    ) -> Generator[AgentEvent, None, None]:
+        """Orchestrates the agent loop and yields all AgentEvents."""
+        checkpoint = len(session.messages)
+
+        if self.system_prompt and (
+            not session.messages or not isinstance(session.messages[0], SystemMessage)
+        ):
+            session.messages.insert(0, SystemMessage(content=self.system_prompt))
+            checkpoint = len(session.messages)
+
         session.messages.append(HumanMessage(content=user_message))
         agent_reply: AIMessage | None = None
 
         try:
             if not session.name:
-                # Small session context for rename the session name
                 title_messages = [
-                        SystemMessage(
-                            content=(
-                                "Generate a short, descriptive title for this conversation "
-                                "based on the user's first message. "
-                                "Use 3–6 words. Return only the title, without quotes."
-                            )
-                        ),
-                        HumanMessage(content=user_message),
-                    ]
+                    SystemMessage(
+                        content=(
+                            "Generate a short, descriptive title for this conversation "
+                            "based on the user's first message. "
+                            "Use 3–6 words. Return only the title, without quotes."
+                        )
+                    ),
+                    HumanMessage(content=user_message),
+                ]
                 response = self.provider.invoke(title_messages)
                 title = text_of(response.content).strip().strip('"').strip("'")
                 if title:
                     session.rename_session(title)
-                
+
             for step in range(MAX_STEPS):
-                agent_reply = yield from self._generate(session.messages)
+                # Consume AIMessageChunks from _generate and emit text_delta events
+                full: AIMessageChunk | None = None
+                for chunk in self._generate(session.messages):
+                    text = text_of(chunk.content)
+                    if text:
+                        yield AgentEvent(type="text_delta", data={"text": text})
+
+                    full = chunk if full is None else full + chunk
+                    log.debug("usage: %s", getattr(full, "usage_metadata", None))
+
+                if full is None:
+                    raise RuntimeError("Model returned no output")
+
+                # Convert accumulated AIMessageChunk into final AIMessage and append
+                chunk_data = full.model_dump()
+                chunk_data["type"] = "ai"
+                chunk_data["content"] = text_of(full.content)
+                agent_reply = AIMessage(**chunk_data)
                 session.messages.append(agent_reply)
 
                 if not agent_reply.tool_calls:
                     break
 
+                # Execute tools and emit tool_start / tool_end events
                 for call in agent_reply.tool_calls:
                     tool_name = call["name"]
                     tool_args = call.get("args", {})
@@ -130,10 +149,15 @@ class AIAgent:
 
                     is_error = False
                     try:
-                        result = self.tools.execute(call)
-                        raw_output = text_of(result.content)
+                        tool_result = self.tools.execute(call)
+                        raw_content = (
+                            tool_result.content
+                            if hasattr(tool_result, "content")
+                            else tool_result
+                        )
+                        raw_output = text_of(raw_content)
                         safe_output = _truncate_tool_output(raw_output)
-                        result = ToolMessage(
+                        tool_msg = ToolMessage(
                             content=safe_output,
                             tool_call_id=tool_id,
                             name=tool_name,
@@ -141,21 +165,23 @@ class AIAgent:
                     except Exception as e:
                         is_error = True
                         log.exception("Tool execution failed: %s", tool_name)
-                        result = ToolMessage(
+                        tool_msg = ToolMessage(
                             content=f"Error executing tool: {e}",
                             tool_call_id=tool_id,
                             name=tool_name,
                         )
 
-                    log.info("tool result: %s -> %s", tool_name, _short(result.content))
-                    session.messages.append(result)
+                    log.info(
+                        "tool result: %s -> %s", tool_name, _short(tool_msg.content)
+                    )
+                    session.messages.append(tool_msg)
 
                     yield AgentEvent(
                         type="tool_end",
                         data={
                             "id": tool_id,
                             "name": tool_name,
-                            "output": _short(result.content, 500),
+                            "output": _short(tool_msg.content, 500),
                             "is_error": is_error,
                         },
                     )
@@ -163,89 +189,64 @@ class AIAgent:
                 log.warning("Reached MAX_STEPS (%d) without final answer", MAX_STEPS)
                 session.messages.append(
                     HumanMessage(
-                        content=(
-                            f"[system note: the previous turn stopped after {MAX_STEPS} "
-                            f"tool steps; some work may be unfinished.]"
-                        )
+                        content=f"[system note: stopped after {MAX_STEPS} tool steps]"
                     )
                 )
-                yield AgentEvent(
-                    type="step_limit",
-                    data={"max_steps": MAX_STEPS},
-                )
+                yield AgentEvent(type="step_limit", data={"max_steps": MAX_STEPS})
 
         except BaseException as exc:
             log.exception(
-                "turn failed, rolling back %d messages",
+                "call failed, rolling back %d messages",
                 len(session.messages) - checkpoint,
             )
             del session.messages[checkpoint:]
             yield AgentEvent(type="error", data={"message": str(exc)})
             raise
 
-        usage = getattr(agent_reply, "usage_metadata", None) if agent_reply else None
-        if usage:
-            log.info(
-                "turn usage: in=%s out=%s total=%s",
-                usage.get("input_tokens"),
-                usage.get("output_tokens"),
-                usage.get("total_tokens"),
-            )
-
+        usage = getattr(agent_reply, "usage_metadata", None) if agent_reply else {}
         session.save_session()
+
         yield AgentEvent(
             type="turn_complete",
             data={
                 "message_id": getattr(agent_reply, "id", None),
+                "content": text_of(agent_reply.content) if agent_reply else "",
                 "usage": usage or {},
             },
         )
-        return agent_reply
 
-    # This is same as tun I build this only for api purpose 
-    def stream_turn(
-        self, user_message: str, session: ChatSession
-    ) -> Generator[str, None, AIMessage | None]:
-        """Yields plain text chunks for simple text streaming."""
-        gen = self.run_events(user_message, session)
-        try:
-            while True:
-                event = next(gen)
-                if event.type == "text_delta":
-                    yield event.data["text"]
-                    print(event)
-        except StopIteration as e:
-            return e.value
-
-    def turn(
+    def call(
         self, user_message: str, session: ChatSession, stream_output: bool = False
     ) -> AIMessage | None:
-        """Consumes `run_events()` synchronously (optionally printing to terminal)
-        and returns the final `AIMessage`."""
-        gen = self.run_events(user_message, session)
-        try:
-            while True:
-                event = next(gen)
-                if not stream_output:
-                    continue
-                if event.type == "text_delta":
-                    print(event.data["text"], end="", flush=True)
-                elif event.type == "tool_start":
-                    print(f"\n[Running {event.data['name']}...]", flush=True)
-                elif event.type == "tool_end":
-                    print(f"[Tool Output ({event.data['name']})]: {event.data['output']}", flush=True)
-                elif event.type == "step_limit":
-                    print("\n[stopped: too many tool steps]", flush=True)
-        except StopIteration as e:
-            return e.value
+        final_message = None
+        for event in self.call_evnets(user_message, session):
+            if event.type == "turn_complete":
+                final_message = AIMessage(content=event.data.get("content", ""))
+
+            if not stream_output:
+                continue
+
+            if event.type == "text_delta":
+                print(event.data["text"], end="", flush=True)
+            elif event.type == "tool_start":
+                print(f"\n[Running {event.data['name']}...]", flush=True)
+            elif event.type == "tool_end":
+                print(
+                    f"[Tool Output ({event.data['name']})]: {event.data['output']}",
+                    flush=True,
+                )
+            elif event.type == "step_limit":
+                print("\n[stopped: too many tool steps]", flush=True)
+
+        return final_message
 
     def run(self, session_id: str | None = None):
         """Interactive terminal REPL."""
         if session_id is None:
             session = create_session()
-
         else:
             session = load_session(session_id)
+
         while True:
             try:
                 user_input = input("\nYou: ")
@@ -257,15 +258,15 @@ class AIAgent:
                 print("^C")
                 continue
 
-            if user_input.lower() in ["exit", "quit"]:
+            if user_input.strip().lower() in ["exit", "quit"]:
                 break
 
             try:
                 print("Assistant: ", end="", flush=True)
-                self.turn(user_input, session, stream_output=True)
+                self.call(user_input, session, stream_output=True)
                 print()
             except KeyboardInterrupt:
-                print("\n[interrupted — turn cancelled, session rolled back]")
+                print("\n[interrupted — call cancelled, session rolled back]")
             except Exception as e:
-                log.exception("turn failed")
-                print(f"\n[turn failed: {e} — rolled back, try again]")
+                log.exception("call failed")
+                print(f"\n[call failed: {e} — rolled back, try again]")

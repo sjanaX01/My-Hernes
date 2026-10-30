@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from langchain_core.tools import BaseTool
 from langchain_core.tools.base import ArgsSchema
 
-from myhernes.tools.utils.registry import registry
+from myhernes.tools.utils import registry
 from myhernes.tools.utils.shell import truncate
 
 import logging
