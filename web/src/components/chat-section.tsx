@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { Check, Copy, LoaderCircle, CircleAlertIcon, CircleCheckIcon, LoaderCircleIcon, TerminalIcon } from "lucide-react";
+import { Check, Copy, FileTextIcon, LoaderCircle, CircleAlertIcon, CircleCheckIcon, LoaderCircleIcon, TerminalIcon } from "lucide-react";
 import { MarkdownContent, StreamingMarkdown } from "./markdown-content";
 import type { ChatMessage, MessagePart, ToolPart } from "@/lib/api";
 import {
@@ -17,6 +17,7 @@ import { MessageScroller, MessageScrollerProvider, MessageScrollerButton, Messag
 import { Button } from "./ui/button";
 import { Message, MessageFooter } from "./ui/message";
 import { Bubble, BubbleContent } from "./ui/bubble";
+import { Attachment, AttachmentContent, AttachmentMedia, AttachmentTitle } from "./ui/attachment";
 
 export type ChatMessageData = ChatMessage;
 
@@ -115,6 +116,7 @@ function StepRow({ part, active }: { part: MessagePart; active: boolean }) {
   if (part.type === "reasoning") return (
     <ReasoningRow text={part.text} running={active} />
   );
+  if (part.type !== "text") return null;
   return active ? <StreamingMarkdown content={part.text} /> : <MarkdownContent>{part.text}</MarkdownContent>;
 }
 
@@ -156,8 +158,12 @@ export default function ChatSection({
                   >
                     {isUser ?
                       <Bubble align="end" variant="muted">
-                        <BubbleContent className="whitespace-pre-wrap px-4 py-2.5 text-[15px] leading-6">
-                          {message.content}
+                        <BubbleContent className="flex flex-col gap-2 whitespace-pre-wrap px-4 py-2.5 text-[15px] leading-6">
+                          {message.parts.map((part, index) => part.type === "text" ? <span key={index}>{part.text}</span>
+                            : part.type === "file" || part.type === "image" ? <Attachment key={index} size="sm">
+                              <AttachmentMedia><FileTextIcon /></AttachmentMedia>
+                              <AttachmentContent><AttachmentTitle>{part.filename}</AttachmentTitle></AttachmentContent>
+                            </Attachment> : null)}
                         </BubbleContent>
                       </Bubble>
 

@@ -11,7 +11,12 @@ export type ToolPart = {
   type: "tool"; id: string; name: string; args: Record<string, unknown>;
   output: string | null; status: "running" | "done" | "error"; error?: string;
 };
-export type MessagePart = { type: "text" | "reasoning"; text: string } | ToolPart;
+export type AttachmentPart = { type: "file" | "image"; filename: string; mime_type: string };
+export type MessagePart = { type: "text" | "reasoning"; text: string } | ToolPart | AttachmentPart;
+export type UserContent =
+  | { type: "text"; text: string }
+  | { type: "image"; filename: string; mime_type: string; base64: string }
+  | ({ type: "file"; filename: string; mime_type: string } & ({ text: string; base64?: never } | { base64: string; text?: never }));
 export type ChatMessage = {
   id: string; role: "user" | "assistant"; content: string; parts: MessagePart[];
   provider_id?: string | null; model?: string | null;
@@ -23,7 +28,7 @@ export type SessionSummary = ModelSelection & {
   session_id: string; name: string; updated_at: string; message_count: number;
 };
 export type StreamCompletionRequest = {
-  id?: string; text: string; session_id?: string | null; provider_id: string;
+  id?: string; content: UserContent[]; session_id?: string | null; provider_id: string;
   model_id: string; thinking_effort?: EffortLevel | null;
 };
 export type StreamEvent =
@@ -68,6 +73,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function validPart(part: unknown): boolean {
   if (!isRecord(part)) return false;
   if (part.type === "text" || part.type === "reasoning") return typeof part.text === "string";
+  if (part.type === "file" || part.type === "image") return typeof part.filename === "string" && typeof part.mime_type === "string";
   return part.type === "tool" && typeof part.id === "string" && typeof part.name === "string"
     && isRecord(part.args) && (part.output === null || typeof part.output === "string")
     && ["running", "done", "error"].includes(String(part.status));

@@ -9,7 +9,7 @@ import time
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from config import Settings as st
 from myhernes.core.agent import AIAgent
@@ -17,8 +17,9 @@ from myhernes.chat_schema import SessionHistory, chat_event, chat_messages
 from myhernes.providers.base import ChatProvider
 from myhernes.providers.registry import provider_registry
 from myhernes.chat_schema import message_text
+from myhernes.user_message import UserContent, build_human_message, MAX_MESSAGE_BYTES
 
-from myhernes.session import ChatSession, load_session, session_lock
+from myhernes.session import ChatSession, load_session, session_turn_lock
 from fastapi.responses import StreamingResponse
 from myhernes.tools.utils.registry import registry
 
@@ -37,17 +38,35 @@ app.add_middleware(
 logger = logging.getLogger(__name__)
 SESSION_DIRECTORY = Path(st.sessions_dir)
 
-
 class MessageBody(BaseModel):
     # Automatically generates a UUID string on the backend if not provided
     id: str = Field(default_factory=lambda: str(uuid4()))
-    text: str = Field(min_length=1)
+    content: list[UserContent] = Field(min_length=1, max_length=16)
     session_id: UUID | None = None
     provider_id: str
     model_id: str
     thinking_effort: Literal["low", "medium", "high"] | None = None
     previous_msg_id: str | None = None
     next_msg_id: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def legacy_text(cls, value):
+        if isinstance(value, dict) and "text" in value:
+            value = dict(value)
+            text = value.pop("text")
+            if "content" in value:
+                raise ValueError("Supply content or legacy text, not both")
+            value["content"] = [{"type": "text", "text": text}]
+        return value
+
+    @model_validator(mode="after")
+    def content_size(self):
+        size = sum(len(part.text.encode("utf-8")) if getattr(part, "text", None) is not None
+                   else len(part.base64) * 3 // 4 for part in self.content)
+        if size > MAX_MESSAGE_BYTES:
+            raise ValueError("Combined message content must be at most 20 MiB")
+        return self
 
 class SessionSummary(BaseModel):
     session_id: UUID
@@ -145,11 +164,12 @@ def _completion_session(session_id: str, data: MessageBody) -> ChatSession:
 @app.post("/v1/completion")
 def get_agent_reply(data: MessageBody):
     session_id, provider = _prepare_completion(data)
-    with session_lock(session_id):
+    user_message = build_human_message(data.id, data.content)
+    with session_turn_lock(session_id):
         session = _completion_session(session_id, data)
         agent = AIAgent(provider, registry, st.system_prompt, reasoning_effort=data.thinking_effort or "low")
         # Same event path as streaming, including stable user/assistant IDs.
-        for _ in agent.call_evnets(data.text, session, user_message_id=data.id):
+        for _ in agent.call_evnets(user_message, session, user_message_id=data.id):
             pass
         messages = chat_messages(session.messages)
         reply = next(message for message in reversed(messages) if message.role == "assistant")
@@ -173,7 +193,7 @@ def get_session_history(session_id: UUID):
 
 @app.patch("/v1/sessions/{session_id}/model")
 def set_session_model(session_id: UUID, data: SessionModelBody):
-    with session_lock(str(session_id)):
+    with session_turn_lock(str(session_id)):
         session = _load_required(str(session_id))
         _select_model(session, data.provider_id, data.model)
     return {"session_id": session.id, "provider_id": session.provider_id, "model": session.model}
@@ -186,16 +206,17 @@ def StreamAgentReply(data: MessageBody):
     def frame(event_type, payload):
         return f"data: {json.dumps(chat_event(event_type, payload))}\n\n"
 
+    user_message = build_human_message(data.id, data.content)
     def event_generator():
         error_sent = False
         try:
-            with session_lock(session_id):
+            with session_turn_lock(session_id):
                 session = _completion_session(session_id, data)
                 agent = AIAgent(provider, registry, st.system_prompt, reasoning_effort=data.thinking_effort or "low")
                 yield frame("session", {
                     "session_id": session_id, "provider_id": session.provider_id, "model": session.model,
                 })
-                for event in agent.call_evnets(data.text, session, user_message_id=data.id):
+                for event in agent.call_evnets(user_message, session, user_message_id=data.id):
                     error_sent = error_sent or event.type == "error"
                     yield frame(event.type, event.data)
         except Exception as exc:
@@ -233,7 +254,7 @@ def get_all_sessions():
                 message
                 for message in session.messages
                 if getattr(message, "type", None) in {"human", "ai"}
-                and message_text(message.content).strip()
+                and (message_text(message.content).strip() or message.response_metadata.get("user_parts"))
             ]
 
             name = session.name.strip() if isinstance(session.name, str) else ""

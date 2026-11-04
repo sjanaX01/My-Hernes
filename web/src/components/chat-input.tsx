@@ -1,10 +1,11 @@
 "use client";
 
-import { useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from "react";
+import { useRef, type ChangeEvent, type FormEvent, type KeyboardEvent } from "react";
 import { ArrowUp, FileTextIcon, LoaderCircle, Paperclip, XIcon } from "lucide-react";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "./ui/input-group";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentMedia, AttachmentTitle } from "./ui/attachment";
 import { Input } from "./ui/input";
+import { ACCEPTED_FILES, type AttachmentFile } from "@/lib/user-content";
 
 type ChatInputProps = {
   value: string;
@@ -13,28 +14,24 @@ type ChatInputProps = {
   disabled?: boolean;
   isSending?: boolean;
   modelName?: string;
+  files: AttachmentFile[];
+  onFilesChange: (files: AttachmentFile[]) => void;
 };
-type AttachmentFile = {
-  id: string
-  name: string
-}
 export default function ChatInputSection({
-  value, onChange, onSend, disabled = false, isSending = false, modelName,
+  value, onChange, onSend, disabled = false, isSending = false, modelName, files, onFilesChange,
 }: ChatInputProps) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isDisabled = disabled || isSending;
 
-  const [files, setFiles] = useState<AttachmentFile[]>([])
-
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (value.trim() && !isDisabled) onSend();
+    if ((value.trim() || files.length) && !isDisabled) onSend();
   };
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      if (value.trim() && !isDisabled) onSend();
+      if ((value.trim() || files.length) && !isDisabled) onSend();
     }
   };
   function onAttach(event: ChangeEvent<HTMLInputElement>) {
@@ -44,11 +41,11 @@ export default function ChatInputSection({
       return
     }
 
-    setFiles((current) => [
-      ...current,
+    onFilesChange([
+      ...files,
       ...Array.from(selected, (file) => ({
         id: crypto.randomUUID(),
-        name: file.name,
+        file,
       })),
     ])
     event.target.value = ""
@@ -60,9 +57,10 @@ export default function ChatInputSection({
           ref={fileInputRef}
           type="file"
           multiple
+          accept={ACCEPTED_FILES}
           className="sr-only"
           tabIndex={-1}
-          aria-label="Choose local file previews"
+          aria-label="Choose files"
           disabled={isDisabled}
           onChange={onAttach}
         />
@@ -75,17 +73,15 @@ export default function ChatInputSection({
                     <FileTextIcon />
                   </AttachmentMedia>
                   <AttachmentContent>
-                    <AttachmentTitle>{file.name}</AttachmentTitle>
+                    <AttachmentTitle>{file.file.name}</AttachmentTitle>
                   </AttachmentContent>
                   <AttachmentActions>
                     <AttachmentAction
                       type="button"
                       disabled={isDisabled}
-                      aria-label={`Remove ${file.name}`}
+                      aria-label={`Remove ${file.file.name}`}
                       onClick={() =>
-                        setFiles((current) =>
-                          current.filter((item) => item.id !== file.id)
-                        )
+                        onFilesChange(files.filter((item) => item.id !== file.id))
                       }
                     >
                       <XIcon />
@@ -113,7 +109,7 @@ export default function ChatInputSection({
               type="button"
               size="icon-sm"
               aria-label="Attach files"
-              title="Preview files locally"
+              title="Attach text files, PDFs or images"
               disabled={isDisabled}
               onClick={() => fileInputRef.current?.click()}
             >
@@ -128,7 +124,7 @@ export default function ChatInputSection({
               className="flex size-9 shrink-0 items-center justify-center rounded-xl hover:opacity-80 disabled:opacity-40"
               aria-label="Send message"
               type="submit"
-              disabled={isDisabled || !value.trim()}
+              disabled={isDisabled || (!value.trim() && !files.length)}
             >
               {isSending ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
             </InputGroupButton>
@@ -138,7 +134,6 @@ export default function ChatInputSection({
         <label htmlFor="chat-message" className="sr-only">Message MyHernes</label>
 
       </form>
-      {files.length > 0 && <p className="mt-2 text-center text-[11px] text-muted-foreground" role="status">Local previews only · Files aren’t sent with your message.</p>}
       <p className="mt-2 text-center text-[11px] text-muted-foreground">Enter to send · Shift + Enter for a new line</p>
     </div>
   );

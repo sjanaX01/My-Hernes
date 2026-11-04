@@ -14,9 +14,9 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-# One lock per session id: serializes load -> agent call -> save so two
-# concurrent completions on the same chat cannot erase each other's messages.
+# File-write locks are short-lived and stay on the thread doing the write.
 _SESSION_LOCKS: dict[str, threading.RLock] = {}
+_SESSION_TURN_LOCKS: dict[str, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
 
 
@@ -25,6 +25,19 @@ def session_lock(session_id: str) -> threading.RLock:
         lock = _SESSION_LOCKS.get(session_id)
         if lock is None:
             lock = _SESSION_LOCKS[session_id] = threading.RLock()
+        return lock
+
+
+def session_turn_lock(session_id: str) -> threading.Lock:
+    """Serialize API turns, including streams resumed on another worker thread.
+
+    A primitive Lock permits release from a different thread. Keep it separate
+    from save_session's RLock so saving inside a turn never reacquires it.
+    """
+    with _LOCKS_GUARD:
+        lock = _SESSION_TURN_LOCKS.get(session_id)
+        if lock is None:
+            lock = _SESSION_TURN_LOCKS[session_id] = threading.Lock()
         return lock
 
 

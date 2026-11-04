@@ -12,6 +12,7 @@ import ChatSection from "./chat-section";
 import ChatInputSection from "./chat-input";
 import ModelPanel from "./model-provider-panel";
 import { Button } from "./ui/button";
+import { prepareUserContent, type AttachmentFile } from "@/lib/user-content";
 
 function defaultSelection(catalog: ProvidersResponse | null): ModelSelection | null {
   const configured = catalog?.providers.filter(provider => provider.configured && provider.models.length);
@@ -31,6 +32,7 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [title, setTitle] = useState("New chat");
   const [draft, setDraft] = useState("");
+  const [files, setFiles] = useState<AttachmentFile[]>([]);
   const [catalog, setCatalog] = useState<ProvidersResponse | null>(null);
   const [selection, setSelection] = useState<ModelSelection | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(true);
@@ -78,6 +80,7 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
     setActiveMessageId(null);
     setMessages([]);
     setDraft("");
+    setFiles([]);
     setSelection(null);
     setError("");
     setHistoryFailed(false);
@@ -128,22 +131,26 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
 
   const send = async () => {
     const text = draft.trim();
-    if (!text || busy.current || historyLoading || savingModel || !current || !canSend) return;
+    if ((!text && !files.length) || busy.current || historyLoading || savingModel || !current || !canSend) return;
     busy.current = true;
     const version = requestVersion.current;
     const controller = new AbortController();
     abort.current = controller;
     const id = crypto.randomUUID();
     const before = messages;
-    setMessages(previous => [...previous, { id, role: "user", content: text, parts: [{ type: "text", text }] }]);
-    setDraft("");
     setIsSending(true);
     setError("");
     let completed = false;
     const stillHere = () => !controller.signal.aborted && version === requestVersion.current;
     try {
+      const content = await prepareUserContent(text, files.map(item => item.file));
+      if (!stillHere()) return;
+      setMessages(previous => [...previous, { id, role: "user", content: text, parts: content.map(part =>
+        part.type === "text" ? part : { type: part.type, filename: part.filename, mime_type: part.mime_type }) }]);
+      setDraft("");
+      setFiles([]);
       await streamCompletion({
-        id, text, session_id: sessionId.current, provider_id: current.provider_id, model_id: current.model,
+        id, content, session_id: sessionId.current, provider_id: current.provider_id, model_id: current.model,
       }, event => {
         if (!stillHere()) return;
         if (event.type === "session") {
@@ -172,7 +179,7 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
     } catch (error) {
       if (stillHere()) {
         setError(errorMessage(error));
-        if (!completed) setDraft(text);
+        if (!completed) { setDraft(text); setFiles(files); }
         // The Python turn is transactional; reconcile partial UI with saved history.
         if (sessionId.current) {
           try {
@@ -269,6 +276,8 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
           </div>
         }
         <ChatInputSection
+          files={files}
+          onFilesChange={setFiles}
           value={draft}
           onChange={setDraft}
           onSend={() => void send()}

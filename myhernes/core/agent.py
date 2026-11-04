@@ -81,7 +81,7 @@ class AIAgent:
             yield chunk
 
     def call_evnets(
-        self, user_message: str, session: ChatSession, user_message_id: str | None = None
+        self, user_message: HumanMessage | str, session: ChatSession, user_message_id: str | None = None
     ) -> Generator[AgentEvent, None, None]:
         """Orchestrates the agent loop and yields all AgentEvents."""
         checkpoint = len(session.messages)
@@ -92,7 +92,15 @@ class AIAgent:
             session.messages.insert(0, SystemMessage(content=self.system_prompt))
             checkpoint = len(session.messages)
 
-        session.messages.append(HumanMessage(content=user_message, id=user_message_id or str(uuid4())))
+        if isinstance(user_message, str):
+            user_message = HumanMessage(content=[{"type": "text", "text": user_message}], id=user_message_id or str(uuid4()))
+        elif not isinstance(user_message, HumanMessage):
+            raise TypeError("Expected a HumanMessage")
+        if user_message_id:
+            user_message.id = user_message_id
+        elif not user_message.id:
+            user_message.id = str(uuid4())
+        session.messages.append(user_message)
         agent_reply: AIMessage | None = None
 
         try:
@@ -106,7 +114,7 @@ class AIAgent:
                                 "Use 3–6 words. Return only the title, without quotes."
                             )
                         ),
-                        HumanMessage(content=user_message),
+                        HumanMessage(content=message_text(user_message.content)[:1000] or "Conversation about attached files"),
                     ]
                     response = self.provider.invoke(title_messages)
                     title = message_text(response.content).strip().strip('"').strip("'")
@@ -261,7 +269,7 @@ class AIAgent:
         )
 
     def call(
-        self, user_message: str, session: ChatSession, stream_output: bool = False
+        self, user_message: HumanMessage | str, session: ChatSession, stream_output: bool = False
     ) -> AIMessage | None:
         final_message = None
         for event in self.call_evnets(user_message, session):
@@ -312,7 +320,8 @@ class AIAgent:
 
             try:
                 print("Assistant: ", end="", flush=True)
-                self.call(user_input, session, stream_output=True)
+                userMessage = HumanMessage(content=[{"type": "text", "text": user_input}])
+                self.call(userMessage, session, stream_output=True)
                 print()
             except KeyboardInterrupt:
                 print("\n[interrupted — call cancelled, session rolled back]")
