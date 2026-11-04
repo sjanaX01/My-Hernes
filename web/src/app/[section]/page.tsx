@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { Bot, Plug, Settings2, Wrench } from "lucide-react";
 
@@ -28,12 +29,12 @@ const sections = {
   },
 } as const;
 
-export default async function WorkspaceSectionPage({
-  params,
+async function SectionBody({
+  sectionFetcher,
 }: {
-  params: Promise<{ section: string }>;
+  sectionFetcher: Promise<{ section: string }>;
 }) {
-  const { section } = await params;
+  const { section } = await sectionFetcher;
   const page = sections[section as keyof typeof sections];
 
   if (!page) notFound();
@@ -56,5 +57,23 @@ export default async function WorkspaceSectionPage({
         <p className="mt-3 text-sm font-medium">{page.empty}</p>
       </section>
     </main>
+  );
+}
+
+export default function WorkspaceSectionPage({
+  params,
+}: {
+  params: Promise<{ section: string }>;
+}) {
+  return (
+    <Suspense
+      fallback={
+        <main className="mx-auto flex h-full w-full max-w-5xl flex-col px-8 py-10 text-sm text-muted-foreground">
+          Loading…
+        </main>
+      }
+    >
+      <SectionBody sectionFetcher={params} />
+    </Suspense>
   );
 }

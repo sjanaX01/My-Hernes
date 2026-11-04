@@ -30,5 +30,10 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules"]
+  "exclude": [
+    "node_modules",
+    "src/components/editor",
+    "src/components/temp.tsx",
+    "src/components/stream-text.tsx"
+  ]
 }

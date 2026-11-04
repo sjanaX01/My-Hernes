@@ -18,6 +18,7 @@ class GeminiProvider(ChatProvider):
             model=model_id,
             model_provider="google_genai",
             api_key=self.get_api_key(),
+            include_thoughts=True,
         )
 
     @classmethod

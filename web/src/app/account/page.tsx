@@ -54,7 +54,7 @@ function SettingRow({
 }) {
   return (
     <div
-      className={`flex min-h-17.5 items-center justify-between gap-6 px-5 py-4 ${className}`}
+      className={`flex min-h-17.5 flex-wrap items-center justify-between gap-4 px-4 py-4 sm:flex-nowrap sm:gap-6 sm:px-5 ${className}`}
     >
       <div className="min-w-0">
         <h3 className="text-sm font-medium text-foreground">{title}</h3>
@@ -94,7 +94,7 @@ function StaticSelect({ children }: { children: ReactNode }) {
 export default function AccountSettingsPage() {
   return (
     <div className="flex h-full min-h-0 w-full overflow-hidden bg-background text-foreground">
-      <aside className="flex w-62.5 shrink-0 flex-col border-r border-border/80 bg-background max-sm:w-14.5 [color-scheme:dark] [&_*]:[scrollbar-width:thin] [&_*]:[scrollbar-color:#27272a_transparent] [&_*::-webkit-scrollbar]:w-1.5 [&_*::-webkit-scrollbar-track]:bg-transparent [&_*::-webkit-scrollbar-thumb]:rounded-full [&_*::-webkit-scrollbar-thumb]:bg-zinc-800 hover:[&_*::-webkit-scrollbar-thumb]:bg-zinc-700">
+      <aside className="flex w-62.5 shrink-0 flex-col border-r border-border/80 bg-background max-sm:w-14.5">
         <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border/70 px-4">
           <Link
             href="/"

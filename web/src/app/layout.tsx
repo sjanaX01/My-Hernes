@@ -5,7 +5,6 @@ import { AppSidebar } from "@/components/app-sidebar";
 import {
   SidebarInset,
   SidebarProvider,
-  SidebarTrigger,
 } from "@/components/ui/sidebar";
 
 const geistSans = Geist({
@@ -27,15 +26,16 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
+      suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} dark h-full antialiased`}
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: `try { document.documentElement.classList.toggle("dark", localStorage.getItem("myhernes.theme") !== "light"); } catch {}` }} />
+      </head>
       <body className="m-0 h-svh overflow-hidden">
         <SidebarProvider className="h-full min-h-0">
           <AppSidebar />
           <SidebarInset className="h-svh min-h-0 overflow-hidden">
-            <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border/70 px-4">
-              <SidebarTrigger className="-ml-1" />
-            </header>
             <div className="min-h-0 flex-1">{children}</div>
           </SidebarInset>
         </SidebarProvider>

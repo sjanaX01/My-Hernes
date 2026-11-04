@@ -1,102 +1,145 @@
 export type EffortLevel = "low" | "medium" | "high";
-
-export type Model = {
-  id: string;
-  name: string;
-  context_window?: number | null;
-  supported_efforts?: EffortLevel[];
-};
-
+export type Model = { id: string; name: string; context_window?: number | null };
 export type ProviderGroup = {
-  provider_id: string;
-  name: string;
-  configured: boolean;
-  env_key?: string;
-  base_url?: string | null;
-  models: Model[];
+  provider_id: string; name: string; configured: boolean; models: Model[]; error?: string | null;
 };
-
 export type ProvidersResponse = {
-  providers: ProviderGroup[];
-  default_provider_id: string;
-  default_model: string;
+  providers: ProviderGroup[]; default_provider_id: string; default_model: string;
 };
-
+export type ModelSelection = { provider_id: string; model: string };
+export type ToolPart = {
+  type: "tool"; id: string; name: string; args: Record<string, unknown>;
+  output: string | null; status: "running" | "done" | "error"; error?: string;
+};
+export type MessagePart = { type: "text" | "reasoning"; text: string } | ToolPart;
+export type ChatMessage = {
+  id: string; role: "user" | "assistant"; content: string; parts: MessagePart[];
+  provider_id?: string | null; model?: string | null;
+};
+export type SessionHistory = ModelSelection & {
+  session_id: string; name: string | null; messages: ChatMessage[];
+};
+export type SessionSummary = ModelSelection & {
+  session_id: string; name: string; updated_at: string; message_count: number;
+};
 export type StreamCompletionRequest = {
-  id?: string;
-  text: string;
-  session_id?: string | null;
-  provider_id: string;
-  model_id: string;
-  thinking_effort?: EffortLevel | null;
+  id?: string; text: string; session_id?: string | null; provider_id: string;
+  model_id: string; thinking_effort?: EffortLevel | null;
 };
+export type StreamEvent =
+  | { type: "session"; data: ModelSelection & { session_id: string } }
+  | { type: "message_start"; data: ModelSelection & { message_id: string } }
+  | { type: "text_delta" | "reasoning_delta"; data: { message_id: string; text: string } }
+  | { type: "tool_start"; data: { message_id: string; id: string; name: string; args: Record<string, unknown> } }
+  | { type: "tool_end"; data: { message_id: string; id: string; name: string; output: string; is_error: boolean } }
+  | { type: "message_complete"; data: { message: ChatMessage } }
+  | { type: "turn_complete"; data: { message_id: string; content: string; usage: Record<string, unknown> } }
+  | { type: "step_limit"; data: { max_steps: number } }
+  | { type: "error"; data: { message: string } };
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
 
-export async function fetchProviders(signal?: AbortSignal): Promise<ProvidersResponse> {
-  const res = await fetch(`${API_BASE_URL}/v1/providers`, {
-    method: "GET",
-    headers: { "Content-Type": "application/json" },
-    signal,
-  });
-
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || `Failed to load providers (${res.status})`);
+async function request(path: string, init?: RequestInit): Promise<Response> {
+  const response = await fetch(API_BASE_URL + path, { cache: "no-store", ...init });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(typeof body?.detail === "string" ? body.detail : "Request failed (" + response.status + ").");
   }
-
-  return res.json();
+  return response;
 }
-
+export async function fetchProviders(signal?: AbortSignal, refresh = false): Promise<ProvidersResponse> {
+  return (await request("/v1/providers" + (refresh ? "?refresh=true" : ""), { signal })).json();
+}
+export async function fetchSessions(signal?: AbortSignal): Promise<{ sessions: SessionSummary[]; total: number }> {
+  return (await request("/v1/sessions", { signal })).json();
+}
+export async function fetchSession(id: string, signal?: AbortSignal): Promise<SessionHistory> {
+  return (await request("/v1/sessions/" + encodeURIComponent(id), { signal })).json();
+}
+export async function saveSessionModel(id: string, selection: ModelSelection, signal?: AbortSignal): Promise<void> {
+  await request("/v1/sessions/" + encodeURIComponent(id) + "/model", {
+    method: "PATCH", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(selection), signal,
+  });
+}
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function validPart(part: unknown): boolean {
+  if (!isRecord(part)) return false;
+  if (part.type === "text" || part.type === "reasoning") return typeof part.text === "string";
+  return part.type === "tool" && typeof part.id === "string" && typeof part.name === "string"
+    && isRecord(part.args) && (part.output === null || typeof part.output === "string")
+    && ["running", "done", "error"].includes(String(part.status));
+}
+function validMessage(value: unknown): boolean {
+  return isRecord(value) && typeof value.id === "string" && typeof value.content === "string"
+    && ["user", "assistant"].includes(String(value.role))
+    && Array.isArray(value.parts) && value.parts.every(validPart);
+}
+function parseEvent(raw: string): StreamEvent {
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { throw new Error("Malformed chat event JSON."); }
+  if (!isRecord(value) || !isRecord(value.data)) throw new Error("Invalid chat event.");
+  const data = value.data;
+  const strings = (...keys: string[]) => keys.every(key => typeof data[key] === "string");
+  let valid = false;
+  switch (value.type) {
+    case "session": valid = strings("session_id", "provider_id", "model"); break;
+    case "message_start": valid = strings("message_id", "provider_id", "model"); break;
+    case "text_delta": case "reasoning_delta": valid = strings("message_id", "text"); break;
+    case "tool_start": valid = strings("message_id", "id", "name") && isRecord(data.args); break;
+    case "tool_end": valid = strings("message_id", "id", "name", "output") && typeof data.is_error === "boolean"; break;
+    case "message_complete": valid = validMessage(data.message); break;
+    case "turn_complete": valid = strings("message_id", "content") && isRecord(data.usage); break;
+    case "step_limit": valid = typeof data.max_steps === "number"; break;
+    case "error": valid = strings("message"); break;
+  }
+  if (!valid) throw new Error("Invalid chat event payload.");
+  return value as StreamEvent;
+}
 export async function streamCompletion(
-  payload: StreamCompletionRequest,
-  onChunk: (textChunk: string, sessionId?: string) => void,
-  signal?: AbortSignal
+  payload: StreamCompletionRequest, onEvent: (event: StreamEvent) => void, signal?: AbortSignal,
 ): Promise<void> {
-  const res = await fetch(`${API_BASE_URL}/v1/completion/stream`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal,
+
+  const response = await request("/v1/completion/stream", {
+    method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(payload), signal,
   });
 
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || `Streaming error (${res.status})`);
-  }
-
-  if (!res.body) {
-    throw new Error("ReadableStream is not supported in this browser.");
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder("utf-8");
+  if (!response.body) throw new Error("The server did not return a chat stream.");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
   let buffer = "";
+  let completed = false;
+  let doneReceived = false;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
-    const events = buffer.split("\n\n");
-    // Keep the last potentially incomplete chunk in the buffer
-    buffer = events.pop() || "";
-
-    for (const event of events) {
-      const line = event.trim();
-      if (!line.startsWith("data:")) continue;
-
-      const dataStr = line.slice(5).trim();
-      if (dataStr === "[DONE]") return;
-
-      try {
-        const parsed = JSON.parse(dataStr);
-        if (typeof parsed.text === "string") {
-          onChunk(parsed.text, parsed.session_id);
-        }
-      } catch (e) {
-        console.warn("Malformed SSE JSON chunk:", dataStr, e);
+  const consume = (frame: string) => {
+    const data = frame.split("\n").filter(line => line.startsWith("data:"))
+      .map(line => line.slice(5).trimStart()).join("\n");
+    if (!data) return;
+    if (data === "[DONE]") { doneReceived = true; return; }
+    const event = parseEvent(data);
+    if (event.type === "error") throw new Error(event.data.message);
+    if (event.type === "turn_complete") completed = true;
+    onEvent(event);
+  };
+  try {
+    while (!doneReceived) {
+      const { value, done } = await reader.read();
+      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      buffer = buffer.replace(/\r\n/g, "\n");
+      let boundary: number;
+      while ((boundary = buffer.indexOf("\n\n")) >= 0 && !doneReceived) {
+        const frame = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        consume(frame);
       }
+      if (done) { if (buffer.trim() && !doneReceived) consume(buffer); break; }
     }
+    if (!completed || !doneReceived) throw new Error("The response was interrupted before it completed. Reload the conversation to check saved history.");
+  } finally {
+    await reader.cancel().catch(() => { });
+    reader.releaseLock();
   }
 }

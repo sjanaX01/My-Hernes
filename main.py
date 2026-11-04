@@ -23,4 +23,4 @@ if __name__ == "__main__":
     tools = registry
     provider = get_provider(st.provider,st.model)
     agent = AIAgent(provider, tools, st.system_prompt)
-    agent.run()
+    agent.run("848f6b22-61dc-41b5-be1e-18ce3bcd3fe2")

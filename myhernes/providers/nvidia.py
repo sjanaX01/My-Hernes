@@ -20,6 +20,7 @@ class NvidiaProvider(ChatProvider):
             model_provider="openai",
             base_url=self.base_url,
             api_key=self.get_api_key(),
+            # include_thoughts=True,
         )
 
     @classmethod

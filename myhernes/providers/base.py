@@ -101,15 +101,17 @@ class ChatProvider(ABC):
         self,
         messages: list[BaseMessage],
         tools: Sequence[BaseTool] = (),
+        reasoning_effort: str | None = "low"
     ) -> Iterator[AIMessageChunk]:
-        yield from cast(Iterator[AIMessageChunk], self._bound(tools).stream(messages))
+        yield from cast(Iterator[AIMessageChunk], self._bound(tools).stream(messages, reasoning_effort=reasoning_effort))
 
     def invoke(
         self,
         messages: list[BaseMessage],
         tools: Sequence[BaseTool] = (),
+        reasoning_effort: str | None = "medium"
     ) -> AIMessage:
-        return self._bound(tools).invoke(messages)
+        return self._bound(tools).invoke(messages, reasoning_effort=reasoning_effort)
 
     @abstractmethod
     def get_model(self) -> BaseChatModel:

@@ -1,6 +1,7 @@
 import logging
 from dataclasses import asdict, dataclass
 from typing import Any, Generator, Literal
+from uuid import uuid4
 
 from langchain_core.messages import (
     AIMessage,
@@ -9,18 +10,23 @@ from langchain_core.messages import (
     HumanMessage,
     SystemMessage,
     ToolMessage,
+    message_chunk_to_message,
 )
+from myhernes.chat_schema import chat_messages, message_text
 from myhernes.providers.base import ChatProvider
 from myhernes.session import ChatSession, create_session, load_session
 from myhernes.tools.utils.registry import ToolRegistry
 
 log = logging.getLogger(__name__)
 
-MAX_STEPS = 15
+MAX_STEPS = 9999
 MAX_TOOL_OUTPUT_CHARS = 12_000  # Prevent a huge terminal dump from blowing up context
 
 
 EventType = Literal[
+    "message_start",
+    "message_complete",
+    "reasoning_delta",
     "text_delta",
     "tool_start",
     "tool_end",
@@ -52,35 +58,30 @@ def _truncate_tool_output(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
     omitted = len(text) - limit
     return f"{text[:half]}\n\n...[truncated {omitted} chars]...\n\n{text[-half:]}"
 
-
-def text_of(content: Any) -> str:
-    """Extracts plain string from string or block-list content."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "".join(
-            b.get("text", "") if isinstance(b, dict) else str(b) for b in content
-        )
-    return str(content)
-
-
 class AIAgent:
     def __init__(
-        self, provider: ChatProvider, tools: ToolRegistry, system_prompt: str = ""
+        self,
+        provider: ChatProvider,
+        tools: ToolRegistry,
+        system_prompt: str = "",
+        reasoning_effort: str = "low",
     ):
         self.provider = provider
         self.tools = tools
         self.system_prompt = system_prompt
+        self.reasoning_effort = reasoning_effort
 
     def _generate(
         self, messages: list[BaseMessage]
     ) -> Generator[AIMessageChunk, None, None]:
         """Pure LLM stream: yields raw AIMessageChunk objects from the provider."""
-        for chunk in self.provider.stream(messages, tools=self.tools.all()):
+        for chunk in self.provider.stream(
+            messages, tools=self.tools.all(), reasoning_effort=self.reasoning_effort
+        ):
             yield chunk
 
     def call_evnets(
-        self, user_message: str, session: ChatSession
+        self, user_message: str, session: ChatSession, user_message_id: str | None = None
     ) -> Generator[AgentEvent, None, None]:
         """Orchestrates the agent loop and yields all AgentEvents."""
         checkpoint = len(session.messages)
@@ -91,33 +92,55 @@ class AIAgent:
             session.messages.insert(0, SystemMessage(content=self.system_prompt))
             checkpoint = len(session.messages)
 
-        session.messages.append(HumanMessage(content=user_message))
+        session.messages.append(HumanMessage(content=user_message, id=user_message_id or str(uuid4())))
         agent_reply: AIMessage | None = None
 
         try:
             if not session.name:
-                title_messages = [
-                    SystemMessage(
-                        content=(
-                            "Generate a short, descriptive title for this conversation "
-                            "based on the user's first message. "
-                            "Use 3–6 words. Return only the title, without quotes."
-                        )
-                    ),
-                    HumanMessage(content=user_message),
-                ]
-                response = self.provider.invoke(title_messages)
-                title = text_of(response.content).strip().strip('"').strip("'")
-                if title:
-                    session.rename_session(title)
+                try:
+                    title_messages = [
+                        SystemMessage(
+                            content=(
+                                "Generate a short, descriptive title for this conversation "
+                                "based on the user's first message. "
+                                "Use 3–6 words. Return only the title, without quotes."
+                            )
+                        ),
+                        HumanMessage(content=user_message),
+                    ]
+                    response = self.provider.invoke(title_messages)
+                    title = message_text(response.content).strip().strip('"').strip("'")
+                    if title:
+                        session.rename_session(title)
+                except Exception:
+                    # A failed title call must not kill the whole turn.
+                    log.warning("title generation failed", exc_info=True)
 
             for step in range(MAX_STEPS):
+                message_id = str(uuid4())
+                yield AgentEvent(type="message_start", data={
+                    "message_id": message_id, "provider_id": session.provider_id, "model": session.model,
+                })
                 # Consume AIMessageChunks from _generate and emit text_delta events
                 full: AIMessageChunk | None = None
+                parts: list[dict[str, str]] = []
                 for chunk in self._generate(session.messages):
-                    text = text_of(chunk.content)
-                    if text:
-                        yield AgentEvent(type="text_delta", data={"text": text})
+
+                    for block in chunk.content_blocks:
+                        if block["type"] == "reasoning":
+                            if r := block.get("reasoning"):
+                                if parts and parts[-1]["type"] == "reasoning":
+                                    parts[-1]["text"] += r
+                                else:
+                                    parts.append({"type": "reasoning", "text": r})
+                                yield AgentEvent(type="reasoning_delta", data={"message_id": message_id, "text": r})
+                        elif block["type"] == "text":
+                            if t := block.get("text"):
+                                if parts and parts[-1]["type"] == "text":
+                                    parts[-1]["text"] += t
+                                else:
+                                    parts.append({"type": "text", "text": t})
+                                yield AgentEvent(type="text_delta", data={"message_id": message_id, "text": t})
 
                     full = chunk if full is None else full + chunk
                     log.debug("usage: %s", getattr(full, "usage_metadata", None))
@@ -125,14 +148,22 @@ class AIAgent:
                 if full is None:
                     raise RuntimeError("Model returned no output")
 
-                # Convert accumulated AIMessageChunk into final AIMessage and append
-                chunk_data = full.model_dump()
-                chunk_data["type"] = "ai"
-                chunk_data["content"] = text_of(full.content)
-                agent_reply = AIMessage(**chunk_data)
+                # Keep the provider's original content (including signed reasoning)
+                # for future LLM context. Ordered display parts live in metadata.
+                agent_reply = message_chunk_to_message(full)
+                agent_reply.id = message_id
+                agent_reply.response_metadata.update({
+                    "chat_parts": parts, "provider_id": session.provider_id, "model": session.model,
+                })
+                for call in agent_reply.tool_calls:
+                    if not call.get("id"):
+                        call["id"] = str(uuid4())
                 session.messages.append(agent_reply)
 
                 if not agent_reply.tool_calls:
+                    yield AgentEvent(type="message_complete", data={
+                        "message": chat_messages(session.messages)[-1].model_dump(),
+                    })
                     break
 
                 # Execute tools and emit tool_start / tool_end events
@@ -144,7 +175,7 @@ class AIAgent:
                     log.info("tool call: %s args=%s", tool_name, _short(tool_args))
                     yield AgentEvent(
                         type="tool_start",
-                        data={"id": tool_id, "name": tool_name, "args": tool_args},
+                        data={"message_id": message_id, "id": tool_id, "name": tool_name, "args": tool_args},
                     )
 
                     is_error = False
@@ -155,13 +186,15 @@ class AIAgent:
                             if hasattr(tool_result, "content")
                             else tool_result
                         )
-                        raw_output = text_of(raw_content)
+                        raw_output = message_text(raw_content)
                         safe_output = _truncate_tool_output(raw_output)
                         tool_msg = ToolMessage(
                             content=safe_output,
                             tool_call_id=tool_id,
                             name=tool_name,
+                            status="error" if getattr(tool_result, "status", "success") == "error" else "success",
                         )
+                        is_error = tool_msg.status == "error"
                     except Exception as e:
                         is_error = True
                         log.exception("Tool execution failed: %s", tool_name)
@@ -169,6 +202,7 @@ class AIAgent:
                             content=f"Error executing tool: {e}",
                             tool_call_id=tool_id,
                             name=tool_name,
+                            status="error",
                         )
 
                     log.info(
@@ -179,12 +213,16 @@ class AIAgent:
                     yield AgentEvent(
                         type="tool_end",
                         data={
+                            "message_id": message_id,
                             "id": tool_id,
                             "name": tool_name,
-                            "output": _short(tool_msg.content, 500),
+                            "output": message_text(tool_msg.content),
                             "is_error": is_error,
                         },
                     )
+                yield AgentEvent(type="message_complete", data={
+                    "message": chat_messages(session.messages)[-1].model_dump(),
+                })
             else:
                 log.warning("Reached MAX_STEPS (%d) without final answer", MAX_STEPS)
                 session.messages.append(
@@ -193,6 +231,13 @@ class AIAgent:
                     )
                 )
                 yield AgentEvent(type="step_limit", data={"max_steps": MAX_STEPS})
+
+        except GeneratorExit:
+            # Client disconnected mid-stream; FastAPI is cancelling this
+            # generator. Never swallow or re-yield during GeneratorExit.
+            del session.messages[checkpoint:]
+            log.info("stream cancelled by client, rolled back %d messages", len(session.messages) - checkpoint)
+            raise
 
         except BaseException as exc:
             log.exception(
@@ -210,7 +255,7 @@ class AIAgent:
             type="turn_complete",
             data={
                 "message_id": getattr(agent_reply, "id", None),
-                "content": text_of(agent_reply.content) if agent_reply else "",
+                "content": message_text(agent_reply.content) if agent_reply else "",
                 "usage": usage or {},
             },
         )
@@ -225,7 +270,8 @@ class AIAgent:
 
             if not stream_output:
                 continue
-
+            if event.type == "reasoning_delta":
+                print("Reasoning: ", event.data["text"], end="", flush=True)
             if event.type == "text_delta":
                 print(event.data["text"], end="", flush=True)
             elif event.type == "tool_start":
@@ -246,6 +292,9 @@ class AIAgent:
             session = create_session()
         else:
             session = load_session(session_id)
+            if session is None:
+                print(f"Session '{session_id}' not found.")
+                return
 
         while True:
             try:

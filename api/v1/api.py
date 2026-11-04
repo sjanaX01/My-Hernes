@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Type
+from typing import Literal, Type
 import time
 
 from fastapi import FastAPI, HTTPException
@@ -12,20 +12,23 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from config import Settings as st
-from myhernes.core.agent import AIAgent, text_of
+from myhernes.core.agent import AIAgent
+from myhernes.chat_schema import SessionHistory, chat_event, chat_messages
 from myhernes.providers.base import ChatProvider
 from myhernes.providers.registry import provider_registry
+from myhernes.chat_schema import message_text
 
-from myhernes.session import ChatSession, create_session, load_session
-from myhernes.tools.utils.registry import ToolRegistry
-from myhernes.tools.web import WebSearchTool
+from myhernes.session import ChatSession, load_session, session_lock
 from fastapi.responses import StreamingResponse
 from myhernes.tools.utils.registry import registry
 
 app = FastAPI()
+# Dev-friendly: allow the configured origin plus common Next.js dev ports
+# (3000 can be occupied by another local app, pushing the dev server to 3001/3002).
+_dev_ports = [f"http://localhost:{port}" for port in (3000, 3001, 3002)]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[os.getenv("FRONTEND_ORIGIN", "http://localhost:3000")],
+    allow_origins=[os.getenv("FRONTEND_ORIGIN", "http://localhost:3000"), *_dev_ports],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -42,7 +45,7 @@ class MessageBody(BaseModel):
     session_id: UUID | None = None
     provider_id: str
     model_id: str
-    thinking_effort: str | None = None
+    thinking_effort: Literal["low", "medium", "high"] | None = None
     previous_msg_id: str | None = None
     next_msg_id: str | None = None
 
@@ -61,10 +64,6 @@ class SessionModelBody(BaseModel):
 class SessionListResponse(BaseModel):
     sessions: list[SessionSummary]
     total: int
-
-
-def _session_path(session_id: UUID) -> Path:
-    return SESSION_DIRECTORY / f"{session_id}.json"
 
 
 def _require_provider(provider_id: str) -> Type[ChatProvider]:
@@ -96,9 +95,10 @@ def _select_model(
     _validate_model(spec, model_id)
     session.provider_id = provider_id
     session.model = model_id
-    session.save_session()
     try:
-        return provider_registry.get(provider_id, model_id)
+        provider = provider_registry.get(provider_id, model_id)
+        session.save_session()
+        return provider
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -107,101 +107,109 @@ def _select_model(
 def health():
     return {"status": "ok"}
 
+def _load_required(session_id: str) -> ChatSession:
+    try:
+        session = load_session(session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail="Stored conversation could not be read") from exc
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return session
+
+
+def _prepare_completion(data: MessageBody) -> tuple[str, ChatProvider]:
+    # Validate and construct before sending SSE headers so invalid selections
+    # are ordinary HTTP errors. No LLM call happens here.
+    spec = _require_provider(data.provider_id)
+    if not spec.is_configured():
+        raise HTTPException(status_code=409, detail=f"{spec.name} is not configured")
+    _validate_model(spec, data.model_id)
+    if data.session_id:
+        _load_required(str(data.session_id))
+    try:
+        provider = provider_registry.get(data.provider_id, data.model_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return str(data.session_id or uuid4()), provider
+
+
+def _completion_session(session_id: str, data: MessageBody) -> ChatSession:
+    # Must run INSIDE the lock: loading before waiting loses concurrent turns.
+    session = _load_required(session_id) if data.session_id else ChatSession(session_id)
+    session.provider_id = data.provider_id
+    session.model = data.model_id
+    session.save_session()
+    return session
+
+
 @app.post("/v1/completion")
 def get_agent_reply(data: MessageBody):
-    if data.session_id is None:
-        session = create_session()
-    else:
-        if not _session_path(data.session_id).is_file():
-            raise HTTPException(status_code=404, detail="Session not found")
-        session = load_session(str(data.session_id))
-
-    provider = _select_model(session, data.provider_id, data.model_id)
-    
-    agent = AIAgent(provider, registry, st.system_prompt)
-    agent_reply = agent.call(data.text, session)
-
+    session_id, provider = _prepare_completion(data)
+    with session_lock(session_id):
+        session = _completion_session(session_id, data)
+        agent = AIAgent(provider, registry, st.system_prompt, reasoning_effort=data.thinking_effort or "low")
+        # Same event path as streaming, including stable user/assistant IDs.
+        for _ in agent.call_evnets(data.text, session, user_message_id=data.id):
+            pass
+        messages = chat_messages(session.messages)
+        reply = next(message for message in reversed(messages) if message.role == "assistant")
     return {
-        "id": str(uuid4()),          
-        "user_message_id": data.id,  
-        "session_id": session.id,
-        "content": text_of(agent_reply.content).strip(),
-        "provider_id": session.provider_id,
-        "model": session.model,
-        "usage_metadata": getattr(agent_reply, "usage_metadata", None),
-        "type": "ai",
-        "reply_to": data.id,
+        **reply.model_dump(), "session_id": session_id, "user_message_id": data.id,
+        "type": "ai", "reply_to": data.id,
+        "usage_metadata": next(
+            (getattr(message, "usage_metadata", None) for message in reversed(session.messages) if message.type == "ai"), None,
+        ),
     }
 
 
-@app.get("/v1/sessions/{session_id}")
+@app.get("/v1/sessions/{session_id}", response_model=SessionHistory)
 def get_session_history(session_id: UUID):
-    if not _session_path(session_id).is_file():
-        raise HTTPException(status_code=404, detail="Session not found")
+    session = _load_required(str(session_id))
+    return SessionHistory(
+        session_id=session.id, name=session.name, provider_id=session.provider_id,
+        model=session.model, messages=chat_messages(session.messages),
+    )
 
-    session = load_session(str(session_id))
-    ui_messages = []
 
-    for idx, msg in enumerate(session.messages):
-        if msg.type == "human":
-            ui_messages.append({
-                "id": getattr(msg, "id", None) or f"msg-{idx}",
-                "role": "user",
-                "content": text_of(msg.content),
-            })
-        elif msg.type == "ai":
-            text = text_of(msg.content).strip()
-            if text:
-                ui_messages.append({
-                    "id": getattr(msg, "id", None) or f"msg-{idx}",
-                    "role": "assistant",
-                    "content": text,
-                })
-
-    return {
-        "session_id": session.id,
-        "name": session.name,
-        "provider_id": session.provider_id,
-        "model": session.model,
-        "messages": ui_messages,
-    }
+@app.patch("/v1/sessions/{session_id}/model")
+def set_session_model(session_id: UUID, data: SessionModelBody):
+    with session_lock(str(session_id)):
+        session = _load_required(str(session_id))
+        _select_model(session, data.provider_id, data.model)
+    return {"session_id": session.id, "provider_id": session.provider_id, "model": session.model}
 
 
 @app.post("/v1/completion/stream")
-async def StreamAgentReply(data: MessageBody):
-    if data.session_id is None:
-        session = create_session()
-    else:
-        if not _session_path(data.session_id).is_file():
-            raise HTTPException(status_code=404, detail="Session not found")
-        session = load_session(str(data.session_id))
-        
-    provider = _select_model(session, data.provider_id, data.model_id)
-    agent = AIAgent(provider, registry, st.system_prompt)
-    
+def StreamAgentReply(data: MessageBody):
+    session_id, provider = _prepare_completion(data)
+
+    def frame(event_type, payload):
+        return f"data: {json.dumps(chat_event(event_type, payload))}\n\n"
+
     def event_generator():
-        yield f"data: {json.dumps({'type': 'session', 'session_id': str(session.id)})}\n\n"
+        error_sent = False
         try:
-            for event in agent.call_evnets(data.text, session):
-                payload = event.to_dict()
-                if event.type == "text_delta":
-                    payload["type"] = "text"
-                yield f"data: {json.dumps(payload)}\n\n"
+            with session_lock(session_id):
+                session = _completion_session(session_id, data)
+                agent = AIAgent(provider, registry, st.system_prompt, reasoning_effort=data.thinking_effort or "low")
+                yield frame("session", {
+                    "session_id": session_id, "provider_id": session.provider_id, "model": session.model,
+                })
+                for event in agent.call_evnets(data.text, session, user_message_id=data.id):
+                    error_sent = error_sent or event.type == "error"
+                    yield frame(event.type, event.data)
         except Exception as exc:
             logger.exception("stream failed")
-            yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"
+            if not error_sent:
+                yield frame("error", {"message": str(exc)})
         yield "data: [DONE]\n\n"
-    
+
     return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        event_generator(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
-    
+
+
 @app.get("/v1/sessions", response_model=SessionListResponse)
 def get_all_sessions():
     if not SESSION_DIRECTORY.is_dir():
@@ -218,11 +226,14 @@ def get_all_sessions():
         try:
             session_id = UUID(session_file.stem)
             session = load_session(str(session_id))
+            if session is None:
+                logger.warning("Session file vanished mid-read: %s", session_file)
+                continue
             messages = [
                 message
                 for message in session.messages
                 if getattr(message, "type", None) in {"human", "ai"}
-                and text_of(message.content).strip()
+                and message_text(message.content).strip()
             ]
 
             name = session.name.strip() if isinstance(session.name, str) else ""
@@ -232,7 +243,7 @@ def get_all_sessions():
             if not name:
                 first_user_message = next(
                     (
-                        text_of(message.content).strip()
+                        message_text(message.content).strip()
                         for message in messages
                         if message.type == "human"
                     ),
@@ -267,7 +278,13 @@ CACHE_TTL = 300  # Cache for 5 minutes
 def _fetch_provider_dict(provider):
     t0 = time.perf_counter()
     configured = provider.is_configured() if callable(provider.is_configured) else provider.is_configured
-    models = provider.get_available_models() if configured else []
+    error = None
+    try:
+        models = provider.get_available_models() if configured else []
+    except Exception:
+        logger.warning("Could not load models for %s", provider.id, exc_info=True)
+        models = []
+        error = "Could not load this provider's models. Try refreshing."
     elapsed = (time.perf_counter() - t0) * 1000
     logger.info(f"Provider {provider.id} loaded in {elapsed:.1f}ms")
     return {
@@ -277,17 +294,18 @@ def _fetch_provider_dict(provider):
         "env_key": provider.env_key,
         "base_url": provider.base_url,
         "models": models,
+        "error": error,
     }
 
 @app.get("/v1/providers")
-def get_providers():
+def get_providers(refresh: bool = False):
     now = time.time()
-    if _PROVIDERS_CACHE["data"] and (now - _PROVIDERS_CACHE["timestamp"] < CACHE_TTL):
+    if not refresh and _PROVIDERS_CACHE["data"] and (now - _PROVIDERS_CACHE["timestamp"] < CACHE_TTL):
         return _PROVIDERS_CACHE["data"]
 
     providers = provider_registry.get_all_providers()
     
-    with ThreadPoolExecutor(max_workers=len(providers)) as executor:
+    with ThreadPoolExecutor(max_workers=max(1, len(providers))) as executor:
         provider_list = list(executor.map(_fetch_provider_dict, providers))
 
     response = {
