@@ -6,7 +6,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTr
 
 export function ConversationHeaderActions() {
   return (
-    <div role="group" aria-label="Conversation actions" className="mr-1 flex shrink-0 items-center gap-1 border-r border-border/60 pr-2">
+    <div role="group" aria-label="Conversation actions" className="flex shrink-0 items-center gap-1 pr-2">
       <Button type="button" variant="ghost" size="icon-sm" aria-label="Graph" title="Graph" className="text-muted-foreground">
         <Network className="size-4" />
       </Button>

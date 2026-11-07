@@ -56,14 +56,16 @@ function WorkspaceHeader() {
   const title = navigation.find(item => item.href === pathname)?.label ?? (pathname === "/account" ? "Settings" : "Workspace");
 
   return (
-    <header className="flex h-12 shrink-0 items-center gap-2 px-2 sm:gap-3 sm:px-4">
+    <header className="flex h-10 shrink-0 w-full justify-between">
+      <div className=" flex items-center gap-2 px-2 sm:gap-3 sm:px-4">
+        <Link href="/" className="flex min-w-0 items-center gap-2 text-sm font-semibold">
+          <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-emerald-500" />
+          <span className="truncate">MyHernes</span>
+        </Link>
+        <ChevronRight aria-hidden="true" className="hidden size-3.5 text-muted-foreground/60 sm:block" />
+        <span className="hidden truncate text-sm text-muted-foreground sm:block">{title}</span>
+      </div>
       {pathname === "/" && <ConversationHeaderActions />}
-      <Link href="/" className="flex min-w-0 items-center gap-2 text-sm font-semibold">
-        <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-emerald-500" />
-        <span className="truncate">MyHernes</span>
-      </Link>
-      <ChevronRight aria-hidden="true" className="hidden size-3.5 text-muted-foreground/60 sm:block" />
-      <span className="hidden truncate text-sm text-muted-foreground sm:block">{title}</span>
     </header>
   );
 }
