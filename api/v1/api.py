@@ -5,19 +5,20 @@ import json
 import logging
 from datetime import datetime, timezone
 from typing import Literal, Type
+from threading import Lock
 import time
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from config import Settings as st
+from main import create_agent as build_agent, load_agents
 from myhernes.core.agent import AIAgent
-from myhernes.chat_schema import SessionHistory, chat_event, chat_messages
+from myhernes.utils.chat_schema import SessionHistory, chat_event, chat_messages, message_text
 from myhernes.providers.base import ChatProvider
 from myhernes.providers.registry import provider_registry
-from myhernes.chat_schema import message_text
-from myhernes.user_message import UserContent, build_human_message, MAX_MESSAGE_BYTES
+from myhernes.utils.user_message import UserContent, build_human_message, MAX_MESSAGE_BYTES
 
 from myhernes.session import ChatSession, load_session, session_turn_lock
 from fastapi.responses import StreamingResponse
@@ -37,6 +38,43 @@ app.add_middleware(
 
 logger = logging.getLogger(__name__)
 SESSION_DIRECTORY = Path(st.sessions_dir)
+_AGENT_CREATION_LOCK = Lock()
+
+
+class CreateAgentBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)
+    id: str | None = Field(default=None, min_length=1)
+    title: str = ""
+    description: str = ""
+    provider: str = Field(default=st.provider, min_length=1)
+    model: str = Field(default=st.model, min_length=1)
+    tools: list[str] | None = None
+    system_prompt: str = st.system_prompt
+    reasoning_effort: Literal["low", "medium", "high"] = st.effort
+
+    @field_validator("name", "id", "provider", "model")
+    @classmethod
+    def non_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("Must not be blank")
+        return value
+
+
+class AgentResponse(BaseModel):
+    id: str
+    name: str
+    title: str
+    description: str
+    provider: str
+    model: str
+    tools: list[str]
+    system_prompt: str
+    reasoning_effort: str
 
 class MessageBody(BaseModel):
     # Automatically generates a UUID string on the backend if not provided
@@ -79,6 +117,20 @@ class SessionSummary(BaseModel):
 class SessionModelBody(BaseModel):
     provider_id: str = Field(min_length=1)
     model: str = Field(min_length=1)
+
+class SessionRenameBody(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+    @model_validator(mode="after")
+    def normalize_name(self):
+        self.name = " ".join(self.name.split())
+        if not self.name:
+            raise ValueError("Conversation name cannot be blank")
+        return self
+
+class SessionRenameResponse(BaseModel):
+    session_id: UUID
+    name: str
 
 class SessionListResponse(BaseModel):
     sessions: list[SessionSummary]
@@ -164,17 +216,20 @@ def _completion_session(session_id: str, data: MessageBody) -> ChatSession:
 @app.post("/v1/completion")
 def get_agent_reply(data: MessageBody):
     session_id, provider = _prepare_completion(data)
-    user_message = build_human_message(data.id, data.content)
+    userMessage = build_human_message(data.id, data.content)
     with session_turn_lock(session_id):
         session = _completion_session(session_id, data)
-        agent = AIAgent(provider, registry, st.system_prompt, reasoning_effort=data.thinking_effort or "low")
+        agent = AIAgent(
+            provider=provider, tools=registry, system_prompt=st.system_prompt,
+            reasoning_effort=data.thinking_effort or "low",
+        )
         # Same event path as streaming, including stable user/assistant IDs.
-        for _ in agent.call_evnets(user_message, session, user_message_id=data.id):
+        for _ in agent.call_evnets(userMessage, session, userMessage_id=data.id):
             pass
         messages = chat_messages(session.messages)
         reply = next(message for message in reversed(messages) if message.role == "assistant")
     return {
-        **reply.model_dump(), "session_id": session_id, "user_message_id": data.id,
+        **reply.model_dump(), "session_id": session_id, "userMessage_id": data.id,
         "type": "ai", "reply_to": data.id,
         "usage_metadata": next(
             (getattr(message, "usage_metadata", None) for message in reversed(session.messages) if message.type == "ai"), None,
@@ -189,6 +244,31 @@ def get_session_history(session_id: UUID):
         session_id=session.id, name=session.name, provider_id=session.provider_id,
         model=session.model, messages=chat_messages(session.messages),
     )
+
+
+@app.patch("/v1/sessions/{session_id}", response_model=SessionRenameResponse)
+def rename_session(session_id: UUID, data: SessionRenameBody):
+    """Rename a conversation. Send `{"name": "My chat"}` (1–80 characters).
+
+    Returns `{"session_id": "<uuid>", "name": "My chat"}`. Whitespace
+    is normalized; blank names return 422 and missing sessions return 404.
+    """
+    with session_turn_lock(str(session_id)):
+        session = _load_required(str(session_id))
+        session.rename_session(data.name)
+        session.save_session()
+    return {"session_id": session.id, "name": session.name}
+
+
+@app.delete("/v1/sessions/{session_id}", status_code=204)
+def delete_session(session_id: UUID):
+    """Permanently delete a conversation, or return 404 if it is missing."""
+    with session_turn_lock(str(session_id)):
+        path = SESSION_DIRECTORY / f"{session_id}.json"
+        try:
+            path.unlink()
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Session not found") from exc
 
 
 @app.patch("/v1/sessions/{session_id}/model")
@@ -206,17 +286,20 @@ def StreamAgentReply(data: MessageBody):
     def frame(event_type, payload):
         return f"data: {json.dumps(chat_event(event_type, payload))}\n\n"
 
-    user_message = build_human_message(data.id, data.content)
+    userMessage = build_human_message(data.id, data.content)
     def event_generator():
         error_sent = False
         try:
             with session_turn_lock(session_id):
                 session = _completion_session(session_id, data)
-                agent = AIAgent(provider, registry, st.system_prompt, reasoning_effort=data.thinking_effort or "low")
+                agent = AIAgent(
+                    provider=provider, tools=registry, system_prompt=st.system_prompt,
+                    reasoning_effort=data.thinking_effort or "low",
+                )
                 yield frame("session", {
                     "session_id": session_id, "provider_id": session.provider_id, "model": session.model,
                 })
-                for event in agent.call_evnets(user_message, session, user_message_id=data.id):
+                for event in agent.call_evnets(userMessage, session, userMessage_id=data.id):
                     error_sent = error_sent or event.type == "error"
                     yield frame(event.type, event.data)
         except Exception as exc:
@@ -262,7 +345,7 @@ def get_all_sessions():
             if name.startswith("[{") and "'type'" in name:
                 name = ""
             if not name:
-                first_user_message = next(
+                first_userMessage = next(
                     (
                         message_text(message.content).strip()
                         for message in messages
@@ -270,7 +353,7 @@ def get_all_sessions():
                     ),
                     "",
                 )
-                name = first_user_message or "New chat"
+                name = first_userMessage or "New chat"
 
             name = " ".join(name.split())[:80]
             sessions.append(
@@ -339,3 +422,48 @@ def get_providers(refresh: bool = False):
     return response
 
 
+@app.post("/v1/create_agent", response_model=AgentResponse, status_code=201)
+def create_agent_route(data: CreateAgentBody):
+    """Create and persist an agent from a JSON object; return its saved details."""
+    spec = _require_provider(data.provider)
+    if not spec.is_configured():
+        raise HTTPException(status_code=409, detail=f"{spec.name} is not configured")
+    _validate_model(spec, data.model)
+    available_tools = {tool.name for tool in registry.all()}
+    unknown = [name for name in data.tools or [] if name not in available_tools]
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown tools: {', '.join(unknown)}")
+    try:
+        # Serialize read/append/write across requests handled by this process.
+        with _AGENT_CREATION_LOCK:
+            agent = build_agent(**data.model_dump())
+    except (OSError, ValueError) as exc:
+        logger.exception("Could not create agent")
+        raise HTTPException(status_code=500, detail="Agent could not be created or saved") from exc
+    return _agent_response(agent)
+
+
+def _agent_response(agent: AIAgent) -> dict:
+    return {
+        "id": agent.id,
+        "name": agent.name,
+        "title": agent.title,
+        "provider": agent.provider.id,
+        "model": agent.provider.model_id,
+        "tools": [tool.name for tool in agent.tools.all()],
+        "system_prompt": agent.system_prompt,
+        "description": agent.description,
+        "reasoning_effort": agent.reasoning_effort,
+    }
+
+
+@app.get("/v1/load_agents", response_model=list[AgentResponse])
+def load_agents_route():
+    """Load and return all saved agents."""
+    try:
+        with _AGENT_CREATION_LOCK:
+            agents = load_agents()
+        return [_agent_response(agent) for agent in agents]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        logger.exception("Could not load agents")
+        raise HTTPException(status_code=500, detail="Agents could not be loaded") from exc

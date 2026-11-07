@@ -1,34 +1,41 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, ChevronRight, LoaderCircle, PanelRight, RotateCcw } from "lucide-react";
-import { SidebarTrigger } from "@/components/ui/sidebar";
+import { AlertCircle, ChevronRight, LoaderCircle, RotateCcw } from "lucide-react";
 import {
   fetchProviders, fetchSession, saveSessionModel, streamCompletion,
   type ChatMessage, type ModelSelection, type ProvidersResponse,
 } from "@/lib/api";
 import { applyChatEvent } from "@/lib/chat-state";
-import ChatSection from "./chat-section";
-import ChatInputSection from "./chat-input";
-import ModelPanel from "./model-provider-panel";
-import { Button } from "./ui/button";
+import ConversationMessages from "@/components/conversation/conversation-messages";
+import ConversationComposer from "@/components/conversation/conversation-composer";
+import ModelPicker from "@/components/models/model-picker";
+import { Button } from "@/components/ui/button";
 import { prepareUserContent, type AttachmentFile } from "@/lib/user-content";
 
-function defaultSelection(catalog: ProvidersResponse | null): ModelSelection | null {
+
+function getDefaultModelSelection(catalog: ProvidersResponse | null): ModelSelection | null {
+  if (typeof window !== "undefined") {
+    try {
+      const saved = JSON.parse(localStorage.getItem("myhernes.default-model") || "null");
+      const available = catalog?.providers.find(item => item.provider_id === saved?.provider_id && item.configured);
+      if (available?.models.some(item => item.id === saved?.model)) return { provider_id: available.provider_id, model: saved.model };
+    } catch { /* Fall back to server defaults when storage is unavailable. */ }
+  }
   const configured = catalog?.providers.filter(provider => provider.configured && provider.models.length);
   const provider = configured?.find(provider => provider.provider_id === catalog?.default_provider_id) ?? configured?.[0];
   if (!provider) return null;
   const model = provider.models.find(model => model.id === catalog?.default_model) ?? provider.models[0];
   return { provider_id: provider.provider_id, model: model.id };
 }
-function errorMessage(error: unknown): string {
+function getChatErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Could not connect to the chat server.";
 }
-function refreshSessions() {
+function notifyConversationsChanged() {
   window.dispatchEvent(new Event("myhernes:sessions-changed"));
 }
 
-export default function ChatUI({ activeSessionId = null }: { activeSessionId?: string | null }) {
+export default function ConversationChat({ activeSessionId = null }: { activeSessionId?: string | null }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [title, setTitle] = useState("New chat");
   const [draft, setDraft] = useState("");
@@ -45,7 +52,6 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
   const [savingModel, setSavingModel] = useState(false);
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const sessionId = useRef<string | null>(activeSessionId);
   const skipHistory = useRef<string | null>(null);
   const abort = useRef<AbortController | null>(null);
@@ -58,7 +64,7 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
     fetchProviders(controller.signal, catalogRevision > 0).then(data => {
       if (!controller.signal.aborted) setCatalog(data);
     }).catch(error => {
-      if (!controller.signal.aborted) setCatalogError(errorMessage(error));
+      if (!controller.signal.aborted) setCatalogError(getChatErrorMessage(error));
     }).finally(() => { if (!controller.signal.aborted) setCatalogLoading(false); });
     return () => controller.abort();
   }, [catalogRevision]);
@@ -93,7 +99,7 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
         setSelection({ provider_id: history.provider_id, model: history.model });
         setTitle(history.name || "Untitled conversation");
       }).catch(error => {
-        if (!controller.signal.aborted) { setError(errorMessage(error)); setHistoryFailed(true); }
+        if (!controller.signal.aborted) { setError(getChatErrorMessage(error)); setHistoryFailed(true); }
       }).finally(() => { if (!controller.signal.aborted) setHistoryLoading(false); });
     }
     return () => controller.abort();
@@ -105,13 +111,13 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
     modelAbort.current?.abort();
   }, []);
 
-  const current = selection ?? defaultSelection(catalog);
+  const current = selection ?? getDefaultModelSelection(catalog);
   const provider = catalog?.providers.find(provider => provider.provider_id === current?.provider_id);
   const model = provider?.models.find(model => model.id === current?.model);
   const canSend = Boolean(provider?.configured && model && !catalogLoading && !catalogError && !historyFailed);
 
   const selectModel = async (next: ModelSelection) => {
-    if (busy.current || savingModel || historyLoading || historyFailed) return;
+    if (busy.current || savingModel || historyLoading || historyFailed) return false;
     const version = requestVersion.current;
     const controller = new AbortController();
     modelAbort.current = controller;
@@ -119,17 +125,19 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
     setError("");
     try {
       if (sessionId.current) await saveSessionModel(sessionId.current, next, controller.signal);
-      if (version !== requestVersion.current || controller.signal.aborted) return;
+      if (version !== requestVersion.current || controller.signal.aborted) return false;
       setSelection(next);
-      refreshSessions();
+      notifyConversationsChanged();
+      return true;
     } catch (error) {
-      if (version === requestVersion.current && !controller.signal.aborted) setError(errorMessage(error));
+      if (version === requestVersion.current && !controller.signal.aborted) setError(getChatErrorMessage(error));
+      return false;
     } finally {
       if (version === requestVersion.current) setSavingModel(false);
     }
   };
 
-  const send = async () => {
+  const sendMessage = async () => {
     const text = draft.trim();
     if ((!text && !files.length) || busy.current || historyLoading || savingModel || !current || !canSend) return;
     busy.current = true;
@@ -160,7 +168,7 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
             skipHistory.current = event.data.session_id;
             window.history.replaceState(null, "", "/?session_id=" + encodeURIComponent(event.data.session_id));
           }
-          refreshSessions();
+          notifyConversationsChanged();
         } else if (event.type === "message_start") {
           setActiveMessageId(event.data.message_id);
         } else if (event.type === "message_complete") {
@@ -178,7 +186,7 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
       }
     } catch (error) {
       if (stillHere()) {
-        setError(errorMessage(error));
+        setError(getChatErrorMessage(error));
         if (!completed) { setDraft(text); setFiles(files); }
         // The Python turn is transactional; reconcile partial UI with saved history.
         if (sessionId.current) {
@@ -195,7 +203,7 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
         busy.current = false;
         setIsSending(false);
         setActiveMessageId(null);
-        refreshSessions();
+        notifyConversationsChanged();
       }
     }
   };
@@ -204,32 +212,6 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
     <div className="relative flex h-full min-h-0 w-full overflow-hidden">
       <div className="flex min-w-0 flex-1 flex-col">
 
-        <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-border/60 px-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
-            <SidebarTrigger className="-ml-1 shrink-0" />
-            <span className="truncate text-sm font-medium">{title}</span>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {isSending && <span role="status" className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <span className="size-1.5 animate-pulse rounded-full bg-amber-500" />
-              Generating
-            </span>}
-            {savingModel &&
-              <span role="status" className="text-xs text-muted-foreground">
-                Saving…
-              </span>}
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Open model panel"
-              aria-expanded={mobilePanelOpen}
-              onClick={() => setMobilePanelOpen(open => !open)}
-              className="rounded-md p-2 text-muted-foreground hover:bg-muted xl:hidden">
-              <PanelRight className="size-4" />
-            </Button>
-          </div>
-        </header>
-
         {historyLoading ?
           <div role="status" className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
             <LoaderCircle className="size-4 animate-spin" />
@@ -237,7 +219,7 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
           </div>
           : messages.length ?
             <div className="min-h-0 flex-1">
-              <ChatSection messages={messages} isSending={isSending} activeMessageId={activeMessageId} />
+              <ConversationMessages messages={messages} isSending={isSending} activeMessageId={activeMessageId} />
             </div>
             :
             <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center px-4 py-10 sm:px-6">
@@ -275,42 +257,22 @@ export default function ChatUI({ activeSessionId = null }: { activeSessionId?: s
             }
           </div>
         }
-        <ChatInputSection
+        <ConversationComposer
           files={files}
           onFilesChange={setFiles}
           value={draft}
           onChange={setDraft}
-          onSend={() => void send()}
+          onSend={() => void sendMessage()}
           disabled={isSending || historyLoading || historyFailed || savingModel || !canSend}
           isSending={isSending}
-          modelName={model?.name} />
+          modelSelector={<ModelPicker
+            catalog={catalog} selection={current}
+            disabled={isSending || historyLoading || historyFailed || savingModel}
+            loading={catalogLoading} error={catalogError} onSelect={selectModel}
+            onRefresh={() => { setCatalogLoading(true); setCatalogError(""); setCatalogRevision(value => value + 1); }}
+          />} />
       </div>
 
-      {mobilePanelOpen &&
-        <Button
-          variant="ghost"
-          aria-label="Dismiss model panel"
-          onClick={() => setMobilePanelOpen(false)}
-          className="absolute inset-0 z-20 h-full w-full rounded-none bg-black/40 hover:bg-black/40 xl:hidden"
-        />}
-      <aside
-        aria-label="Model settings"
-        className={(mobilePanelOpen ? "flex" : "hidden") + " absolute top-0 right-0 z-30 h-full w-72 shrink-0 flex-col border-l border-border/60 bg-background shadow-xl xl:relative xl:z-auto xl:flex xl:w-68 xl:shadow-none"}>
-        <ModelPanel
-          catalog={catalog}
-          selection={current}
-          disabled={isSending || historyLoading || historyFailed || savingModel}
-          loading={catalogLoading} error={catalogError} onSelect={next => void selectModel(next)}
-          onRefresh={() => {
-            setCatalogLoading(true);
-            setCatalogError("");
-            setCatalogRevision(value => value + 1);
-          }}
-          onClose={() =>
-            setMobilePanelOpen(false)
-          }
-        />
-      </aside>
     </div>
   );
 }

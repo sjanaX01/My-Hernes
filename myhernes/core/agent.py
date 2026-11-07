@@ -6,13 +6,12 @@ from uuid import uuid4
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
-    BaseMessage,
     HumanMessage,
     SystemMessage,
     ToolMessage,
     message_chunk_to_message,
 )
-from myhernes.chat_schema import chat_messages, message_text
+from myhernes.utils.chat_schema import chat_messages, message_text
 from myhernes.providers.base import ChatProvider
 from myhernes.session import ChatSession, create_session, load_session
 from myhernes.tools.utils.registry import ToolRegistry
@@ -65,23 +64,66 @@ class AIAgent:
         tools: ToolRegistry,
         system_prompt: str = "",
         reasoning_effort: str = "low",
+        *,
+        id: str | None = None,
+        name: str = "Jine",
+        title: str = "",
+        description: str = "",
     ):
+        self.id = id or str(uuid4())
+        self.name = name
+        self.title = title
         self.provider = provider
         self.tools = tools
         self.system_prompt = system_prompt
         self.reasoning_effort = reasoning_effort
+        self.description = description
 
     def _generate(
-        self, messages: list[BaseMessage]
-    ) -> Generator[AIMessageChunk, None, None]:
-        """Pure LLM stream: yields raw AIMessageChunk objects from the provider."""
+        self, session: ChatSession
+    ) -> Generator[AgentEvent, None, AIMessage]:
+        """Stream one model response and return its complete provider message."""
+        message_id = str(uuid4())
+        yield AgentEvent(type="message_start", data={
+            "message_id": message_id, "provider_id": session.provider_id, "model": session.model,
+        })
+        full: AIMessageChunk | None = None
+        parts: list[dict[str, str]] = []
         for chunk in self.provider.stream(
-            messages, tools=self.tools.all(), reasoning_effort=self.reasoning_effort
+            session.messages, tools=self.tools.all(), reasoning_effort=self.reasoning_effort
         ):
-            yield chunk
+            for block in chunk.content_blocks:
+                kind = block["type"]
+                if kind not in {"reasoning", "text"}:
+                    continue
+                text = block.get("reasoning" if kind == "reasoning" else "text")
+                if not text:
+                    continue
+                if parts and parts[-1]["type"] == kind:
+                    parts[-1]["text"] += text
+                else:
+                    parts.append({"type": kind, "text": text})
+                yield AgentEvent(
+                    type="reasoning_delta" if kind == "reasoning" else "text_delta",
+                    data={"message_id": message_id, "text": text},
+                )
+            full = chunk if full is None else full + chunk
+            log.debug("usage: %s", full.usage_metadata)
+
+        if full is None:
+            raise RuntimeError("Model returned no output")
+
+        # Keep original provider content, including signed reasoning, for context.
+        # Ordered display parts live separately in metadata.
+        reply = message_chunk_to_message(full)
+        reply.id = message_id
+        reply.response_metadata.update({
+            "chat_parts": parts, "provider_id": session.provider_id, "model": session.model,
+        })
+        return reply
 
     def call_evnets(
-        self, user_message: HumanMessage | str, session: ChatSession, user_message_id: str | None = None
+        self, userMessage: HumanMessage | str, session: ChatSession, userMessage_id: str | None = None
     ) -> Generator[AgentEvent, None, None]:
         """Orchestrates the agent loop and yields all AgentEvents."""
         checkpoint = len(session.messages)
@@ -92,15 +134,12 @@ class AIAgent:
             session.messages.insert(0, SystemMessage(content=self.system_prompt))
             checkpoint = len(session.messages)
 
-        if isinstance(user_message, str):
-            user_message = HumanMessage(content=[{"type": "text", "text": user_message}], id=user_message_id or str(uuid4()))
-        elif not isinstance(user_message, HumanMessage):
+        if isinstance(userMessage, str):
+            userMessage = HumanMessage(content=[{"type": "text", "text": userMessage}])
+        elif not isinstance(userMessage, HumanMessage):
             raise TypeError("Expected a HumanMessage")
-        if user_message_id:
-            user_message.id = user_message_id
-        elif not user_message.id:
-            user_message.id = str(uuid4())
-        session.messages.append(user_message)
+        userMessage.id = userMessage_id or userMessage.id or str(uuid4())
+        session.messages.append(userMessage)
         agent_reply: AIMessage | None = None
 
         try:
@@ -114,7 +153,7 @@ class AIAgent:
                                 "Use 3–6 words. Return only the title, without quotes."
                             )
                         ),
-                        HumanMessage(content=message_text(user_message.content)[:1000] or "Conversation about attached files"),
+                        HumanMessage(content=message_text(userMessage.content)[:1000] or "Conversation about attached files"),
                     ]
                     response = self.provider.invoke(title_messages)
                     title = message_text(response.content).strip().strip('"').strip("'")
@@ -124,55 +163,13 @@ class AIAgent:
                     # A failed title call must not kill the whole turn.
                     log.warning("title generation failed", exc_info=True)
 
-            for step in range(MAX_STEPS):
-                message_id = str(uuid4())
-                yield AgentEvent(type="message_start", data={
-                    "message_id": message_id, "provider_id": session.provider_id, "model": session.model,
-                })
-                # Consume AIMessageChunks from _generate and emit text_delta events
-                full: AIMessageChunk | None = None
-                parts: list[dict[str, str]] = []
-                for chunk in self._generate(session.messages):
-
-                    for block in chunk.content_blocks:
-                        if block["type"] == "reasoning":
-                            if r := block.get("reasoning"):
-                                if parts and parts[-1]["type"] == "reasoning":
-                                    parts[-1]["text"] += r
-                                else:
-                                    parts.append({"type": "reasoning", "text": r})
-                                yield AgentEvent(type="reasoning_delta", data={"message_id": message_id, "text": r})
-                        elif block["type"] == "text":
-                            if t := block.get("text"):
-                                if parts and parts[-1]["type"] == "text":
-                                    parts[-1]["text"] += t
-                                else:
-                                    parts.append({"type": "text", "text": t})
-                                yield AgentEvent(type="text_delta", data={"message_id": message_id, "text": t})
-
-                    full = chunk if full is None else full + chunk
-                    log.debug("usage: %s", getattr(full, "usage_metadata", None))
-
-                if full is None:
-                    raise RuntimeError("Model returned no output")
-
-                # Keep the provider's original content (including signed reasoning)
-                # for future LLM context. Ordered display parts live in metadata.
-                agent_reply = message_chunk_to_message(full)
-                agent_reply.id = message_id
-                agent_reply.response_metadata.update({
-                    "chat_parts": parts, "provider_id": session.provider_id, "model": session.model,
-                })
+            for _ in range(MAX_STEPS):
+                agent_reply = yield from self._generate(session)
+                message_id = agent_reply.id
                 for call in agent_reply.tool_calls:
                     if not call.get("id"):
                         call["id"] = str(uuid4())
                 session.messages.append(agent_reply)
-
-                if not agent_reply.tool_calls:
-                    yield AgentEvent(type="message_complete", data={
-                        "message": chat_messages(session.messages)[-1].model_dump(),
-                    })
-                    break
 
                 # Execute tools and emit tool_start / tool_end events
                 for call in agent_reply.tool_calls:
@@ -186,25 +183,12 @@ class AIAgent:
                         data={"message_id": message_id, "id": tool_id, "name": tool_name, "args": tool_args},
                     )
 
-                    is_error = False
                     try:
-                        tool_result = self.tools.execute(call)
-                        raw_content = (
-                            tool_result.content
-                            if hasattr(tool_result, "content")
-                            else tool_result
+                        tool_msg = self.tools.execute(call)
+                        tool_msg.content = _truncate_tool_output(
+                            message_text(tool_msg.content)
                         )
-                        raw_output = message_text(raw_content)
-                        safe_output = _truncate_tool_output(raw_output)
-                        tool_msg = ToolMessage(
-                            content=safe_output,
-                            tool_call_id=tool_id,
-                            name=tool_name,
-                            status="error" if getattr(tool_result, "status", "success") == "error" else "success",
-                        )
-                        is_error = tool_msg.status == "error"
                     except Exception as e:
-                        is_error = True
                         log.exception("Tool execution failed: %s", tool_name)
                         tool_msg = ToolMessage(
                             content=f"Error executing tool: {e}",
@@ -225,12 +209,14 @@ class AIAgent:
                             "id": tool_id,
                             "name": tool_name,
                             "output": message_text(tool_msg.content),
-                            "is_error": is_error,
+                            "is_error": tool_msg.status == "error",
                         },
                     )
                 yield AgentEvent(type="message_complete", data={
                     "message": chat_messages(session.messages)[-1].model_dump(),
                 })
+                if not agent_reply.tool_calls:
+                    break
             else:
                 log.warning("Reached MAX_STEPS (%d) without final answer", MAX_STEPS)
                 session.messages.append(
@@ -269,10 +255,10 @@ class AIAgent:
         )
 
     def call(
-        self, user_message: HumanMessage | str, session: ChatSession, stream_output: bool = False
+        self, userMessage: HumanMessage | str, session: ChatSession, stream_output: bool = False
     ) -> AIMessage | None:
         final_message = None
-        for event in self.call_evnets(user_message, session):
+        for event in self.call_evnets(userMessage, session):
             if event.type == "turn_complete":
                 final_message = AIMessage(content=event.data.get("content", ""))
 

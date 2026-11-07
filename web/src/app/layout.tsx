@@ -1,11 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
-import { AppSidebar } from "@/components/app-sidebar";
-import {
-  SidebarInset,
-  SidebarProvider,
-} from "@/components/ui/sidebar";
+import { WorkspaceShell } from "@/components/layout/workspace-shell";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -33,12 +29,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <script dangerouslySetInnerHTML={{ __html: `try { document.documentElement.classList.toggle("dark", localStorage.getItem("myhernes.theme") !== "light"); } catch {}` }} />
       </head>
       <body className="m-0 h-svh overflow-hidden">
-        <SidebarProvider className="h-full min-h-0">
-          <AppSidebar />
-          <SidebarInset className="h-svh min-h-0 overflow-hidden">
-            <div className="min-h-0 flex-1">{children}</div>
-          </SidebarInset>
-        </SidebarProvider>
+        <WorkspaceShell>{children}</WorkspaceShell>
       </body>
     </html>
   );

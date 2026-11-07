@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { Check, Copy, FileTextIcon, LoaderCircle, CircleAlertIcon, CircleCheckIcon, LoaderCircleIcon, TerminalIcon } from "lucide-react";
-import { MarkdownContent, StreamingMarkdown } from "./markdown-content";
+import { MarkdownContent, StreamingMarkdown } from "@/components/markdown-content";
 import type { ChatMessage, MessagePart, ToolPart } from "@/lib/api";
 import {
   TraceCollapsible,
@@ -11,13 +11,13 @@ import {
   TraceIcon,
   TraceLine,
   TraceTitle
-} from "./ui/trace";
-import { CodeBlock, CodeBlockContent } from "./ui/code-block";
-import { MessageScroller, MessageScrollerProvider, MessageScrollerButton, MessageScrollerContent, MessageScrollerViewport, MessageScrollerItem } from "./ui/message-scroller";
-import { Button } from "./ui/button";
-import { Message, MessageFooter } from "./ui/message";
-import { Bubble, BubbleContent } from "./ui/bubble";
-import { Attachment, AttachmentContent, AttachmentMedia, AttachmentTitle } from "./ui/attachment";
+} from "@/components/ui/trace";
+import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
+import { MessageScroller, MessageScrollerProvider, MessageScrollerButton, MessageScrollerContent, MessageScrollerViewport, MessageScrollerItem } from "@/components/ui/message-scroller";
+import { Button } from "@/components/ui/button";
+import { Message, MessageFooter } from "@/components/ui/message";
+import { Bubble, BubbleContent } from "@/components/ui/bubble";
+import { Attachment, AttachmentContent, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 
 export type ChatMessageData = ChatMessage;
 
@@ -110,7 +110,6 @@ function ReasoningRow({ text, running }: { text: string; running: boolean }) {
 }
 
 
-
 function StepRow({ part, active }: { part: MessagePart; active: boolean }) {
   if (part.type === "tool") return <ToolRow part={part} streaming={active} />;
   if (part.type === "reasoning") return (
@@ -120,13 +119,13 @@ function StepRow({ part, active }: { part: MessagePart; active: boolean }) {
   return active ? <StreamingMarkdown content={part.text} /> : <MarkdownContent>{part.text}</MarkdownContent>;
 }
 
-export default function ChatSection({
+export default function ConversationMessages({
   messages, isSending, activeMessageId,
 }: { messages: ChatMessage[]; isSending: boolean; activeMessageId: string | null }) {
 
   const [copied, setCopied] = useState<string | null>(null);
 
-  const copy = async (message: ChatMessage) => {
+  const copyMessage = async (message: ChatMessage) => {
     try { await navigator.clipboard.writeText(message.content); setCopied(message.id); }
     catch { setCopied(null); }
   };
@@ -192,7 +191,7 @@ export default function ChatSection({
                         type="button"
                         variant="ghost"
                         size="icon-xs"
-                        onClick={() => void copy(message)}
+                        onClick={() => void copyMessage(message)}
                         aria-label="Copy response"
                         className="rounded-md text-muted-foreground hover:text-foreground"
                         title={

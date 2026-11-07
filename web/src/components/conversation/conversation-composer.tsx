@@ -1,25 +1,25 @@
 "use client";
 
-import { useRef, type ChangeEvent, type FormEvent, type KeyboardEvent } from "react";
+import { useRef, type ChangeEvent, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowUp, FileTextIcon, LoaderCircle, Paperclip, XIcon } from "lucide-react";
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "./ui/input-group";
-import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentMedia, AttachmentTitle } from "./ui/attachment";
-import { Input } from "./ui/input";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
+import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
+import { Input } from "@/components/ui/input";
 import { ACCEPTED_FILES, type AttachmentFile } from "@/lib/user-content";
 
-type ChatInputProps = {
+type ConversationComposerProps = {
   value: string;
   onChange: (value: string) => void;
   onSend: () => void;
   disabled?: boolean;
   isSending?: boolean;
-  modelName?: string;
+  modelSelector?: ReactNode;
   files: AttachmentFile[];
   onFilesChange: (files: AttachmentFile[]) => void;
 };
-export default function ChatInputSection({
-  value, onChange, onSend, disabled = false, isSending = false, modelName, files, onFilesChange,
-}: ChatInputProps) {
+export default function ConversationComposer({
+  value, onChange, onSend, disabled = false, isSending = false, modelSelector, files, onFilesChange,
+}: ConversationComposerProps) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isDisabled = disabled || isSending;
@@ -115,9 +115,7 @@ export default function ChatInputSection({
             >
               <Paperclip className="size-4" />
             </InputGroupButton>
-            <span className="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground">
-              {modelName}
-            </span>
+            <div className="min-w-0 flex-1">{modelSelector}</div>
             <InputGroupButton
               size="icon-sm"
               variant="default"

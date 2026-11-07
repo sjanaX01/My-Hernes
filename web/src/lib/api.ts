@@ -27,6 +27,10 @@ export type SessionHistory = ModelSelection & {
 export type SessionSummary = ModelSelection & {
   session_id: string; name: string; updated_at: string; message_count: number;
 };
+export type Agent = {
+  id: string; name: string; title: string; description: string; provider: string;
+  model: string; tools: string[]; system_prompt: string; reasoning_effort: string;
+};
 export type StreamCompletionRequest = {
   id?: string; content: UserContent[]; session_id?: string | null; provider_id: string;
   model_id: string; thinking_effort?: EffortLevel | null;
@@ -57,6 +61,17 @@ export async function fetchProviders(signal?: AbortSignal, refresh = false): Pro
 }
 export async function fetchSessions(signal?: AbortSignal): Promise<{ sessions: SessionSummary[]; total: number }> {
   return (await request("/v1/sessions", { signal })).json();
+}
+export async function fetchAgents(signal?: AbortSignal): Promise<Agent[]> {
+  return (await request("/v1/load_agents", { signal })).json();
+}
+export async function deleteSession(id: string): Promise<void> {
+  await request("/v1/sessions/" + encodeURIComponent(id), { method: "DELETE" });
+}
+export async function renameSession(id: string, name: string): Promise<{ session_id: string; name: string }> {
+  return (await request("/v1/sessions/" + encodeURIComponent(id), {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+  })).json();
 }
 export async function fetchSession(id: string, signal?: AbortSignal): Promise<SessionHistory> {
   return (await request("/v1/sessions/" + encodeURIComponent(id), { signal })).json();

@@ -101,7 +101,7 @@ class ChatProvider(ABC):
         self,
         messages: list[BaseMessage],
         tools: Sequence[BaseTool] = (),
-        reasoning_effort: str | None = "low"
+        reasoning_effort: str | None = "high"
     ) -> Iterator[AIMessageChunk]:
         yield from cast(Iterator[AIMessageChunk], self._bound(tools).stream(messages, reasoning_effort=reasoning_effort))
 
@@ -109,7 +109,7 @@ class ChatProvider(ABC):
         self,
         messages: list[BaseMessage],
         tools: Sequence[BaseTool] = (),
-        reasoning_effort: str | None = "medium"
+        reasoning_effort: str | None = "high"
     ) -> AIMessage:
         return self._bound(tools).invoke(messages, reasoning_effort=reasoning_effort)
 
