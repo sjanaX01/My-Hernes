@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 
 import {
@@ -44,7 +44,27 @@ type TweetComponentProps = Readonly<{
   tweetID: string;
 }>;
 
-let isTwitterScriptLoading = true;
+let widgetScript: Promise<NonNullable<TwitterWindow["twttr"]>> | undefined;
+
+function loadWidgets(doc: Document) {
+  const widgets = (window as TwitterWindow).twttr;
+  if (widgets?.widgets) return Promise.resolve(widgets);
+  return widgetScript ??= new Promise<NonNullable<TwitterWindow["twttr"]>>((resolve, reject) => {
+    const script = doc.createElement("script");
+    script.src = WIDGET_SCRIPT_URL;
+    script.async = true;
+    script.onload = () => {
+      const loaded = (window as TwitterWindow).twttr;
+      if (loaded?.widgets) resolve(loaded);
+      else reject(new Error("Tweet widgets are unavailable"));
+    };
+    script.onerror = () => reject(new Error("Tweet widgets could not load"));
+    doc.body.appendChild(script);
+  }).catch((error: unknown) => {
+    widgetScript = undefined;
+    throw error;
+  });
+}
 
 function TweetComponent({
   className,
@@ -55,48 +75,34 @@ function TweetComponent({
   tweetID,
 }: TweetComponentProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const previousTweetIDRef = useRef<string>("");
-  const [isTweetLoading, setIsTweetLoading] = useState(false);
-
-  const createTweet = useCallback(async () => {
-    try {
-      await (window as TwitterWindow).twttr?.widgets.createTweet(
-        tweetID,
-        containerRef.current,
-      );
-      setIsTweetLoading(false);
-      isTwitterScriptLoading = false;
-      if (onLoad) {
-        onLoad();
-      }
-    } catch (error) {
-      if (onError) {
-        onError(String(error));
-      }
-    }
-  }, [onError, onLoad, tweetID]);
+  const [isTweetLoading, setIsTweetLoading] = useState(true);
 
   useEffect(() => {
-    if (tweetID !== previousTweetIDRef.current) {
-      setIsTweetLoading(true);
+    const container = containerRef.current;
+    if (!container) return;
+    const mount = container.ownerDocument.createElement("div");
+    container.appendChild(mount);
+    let active = true;
 
-      if (isTwitterScriptLoading) {
-        const doc = containerRef.current?.ownerDocument ?? document;
-        const script = doc.createElement("script");
-        script.src = WIDGET_SCRIPT_URL;
-        script.async = true;
-        doc.body?.appendChild(script);
-        script.onload = createTweet;
-        if (onError) {
-          script.onerror = onError as OnErrorEventHandler;
+    loadWidgets(container.ownerDocument)
+      .then((twitter) => active ? twitter.widgets.createTweet(tweetID, mount) : undefined)
+      .then(() => {
+        if (active) {
+          setIsTweetLoading(false);
+          onLoad?.();
         }
-      } else {
-        createTweet().catch(console.error);
-      }
-
-      previousTweetIDRef.current = tweetID;
-    }
-  }, [createTweet, onError, tweetID]);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setIsTweetLoading(false);
+          onError?.(String(error));
+        }
+      });
+    return () => {
+      active = false;
+      mount.remove();
+    };
+  }, [onError, onLoad, tweetID]);
 
   return (
     <BlockWithAlignableContents
@@ -175,6 +181,7 @@ export class TweetNode extends DecoratorBlockNode {
     };
     return (
       <TweetComponent
+        key={this.__id}
         className={className}
         format={this.__format}
         nodeKey={this.getKey()}

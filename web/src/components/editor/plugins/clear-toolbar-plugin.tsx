@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
 import { $getRoot, $isParagraphNode, CLEAR_EDITOR_COMMAND } from "lexical";
 
@@ -32,14 +32,15 @@ export function ClearToolbarPlugin() {
   const [editor] = useLexicalComposerContext();
   const { t } = useTranslation();
   const isEditable = useLexicalEditable();
-  const [isEditorEmpty, setIsEditorEmpty] = useState(true);
-
-  useEffect(() => {
-    setIsEditorEmpty(editor.read($isEditorEmpty));
-    return editor.registerUpdateListener(() => {
-      setIsEditorEmpty(editor.read($isEditorEmpty));
-    });
-  }, [editor]);
+  const subscribe = useCallback(
+    (notify: () => void) => editor.registerUpdateListener(notify),
+    [editor],
+  );
+  const isEditorEmpty = useSyncExternalStore(
+    subscribe,
+    () => editor.getEditorState().read($isEditorEmpty),
+    () => true,
+  );
 
   return (
     <ButtonGroup>

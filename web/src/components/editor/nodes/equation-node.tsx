@@ -416,12 +416,6 @@ function EquationComponent({
   );
 
   useEffect(() => {
-    if (!showEquationEditor && equationValue !== equation) {
-      setEquationValue(equation);
-    }
-  }, [showEquationEditor, equation, equationValue]);
-
-  useEffect(() => {
     if (!isEditable) {
       return;
     }
@@ -477,10 +471,11 @@ function EquationComponent({
           fallback={null}
         >
           <KatexRenderer
-            equation={equationValue}
+            equation={equation}
             inline={inline}
             onDoubleClick={() => {
               if (isEditable) {
+                setEquationValue(equation);
                 setShowEquationEditor(true);
               }
             }}

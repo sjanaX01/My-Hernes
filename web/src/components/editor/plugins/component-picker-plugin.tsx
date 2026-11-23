@@ -5,7 +5,6 @@ import {
   useEffect,
   useId,
   useMemo,
-  useRef,
   useState,
 } from "react";
 
@@ -81,21 +80,14 @@ export function ComponentPicker({ children }: { children: React.ReactNode }) {
   const [itemsById, setItemsById] = useState(
     () => new Map<string, ComponentPickerItem[]>(),
   );
-  const registrationOrderRef = useRef(new Map<string, number>());
+
 
   const registerItems = useCallback(
     (id: string, items: ComponentPickerItem[]) => {
-      const order = registrationOrderRef.current;
-      if (!order.has(id)) {
-        order.set(id, order.size);
-      }
       setItemsById((prev) => new Map(prev).set(id, items));
       return () => {
-        setItemsById((prev) => {
-          const next = new Map(prev);
-          next.delete(id);
-          return next;
-        });
+        // Keep the original position when an option group re-registers.
+        setItemsById((prev) => new Map(prev).set(id, []));
       };
     },
     [],
@@ -112,10 +104,7 @@ export function ComponentPicker({ children }: { children: React.ReactNode }) {
   });
 
   const options = useMemo(() => {
-    const order = registrationOrderRef.current;
-    const allItems = Array.from(itemsById.entries())
-      .sort(([a], [b]) => (order.get(a) ?? 0) - (order.get(b) ?? 0))
-      .flatMap(([, items]) => items);
+    const allItems = Array.from(itemsById.values()).flat();
     const query = (queryString ?? "").trim().toLowerCase();
     const matches =
       query === ""

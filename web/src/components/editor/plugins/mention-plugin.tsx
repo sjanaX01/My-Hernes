@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import type { TextNode } from "lexical";
 
@@ -80,7 +80,7 @@ const MENTIONS = [
   "Captain Rex",
   "Cassian Andor",
   "Chewbacca",
-  "Chirrut Îmwe",
+  "Chirrut ÃŽmwe",
   "Count Dooku",
   "Darth Maul",
   "Darth Vader",
@@ -109,7 +109,7 @@ const MENTIONS = [
   "Mon Mothma",
   "Obi-Wan Kenobi",
   "Owen Lars",
-  "Padmé Amidala",
+  "PadmÃ© Amidala",
   "Plo Koon",
   "Poe Dameron",
   "Qui-Gon Jinn",
@@ -123,47 +123,6 @@ const MENTIONS = [
   "Wedge Antilles",
   "Yoda",
 ];
-
-const mentionsCache = new Map<string, string[] | null>();
-
-const lookupService = {
-  search(query: string, callback: (results: string[]) => void): void {
-    setTimeout(() => {
-      const results = MENTIONS.filter((mention) =>
-        mention.toLowerCase().includes(query.toLowerCase()),
-      );
-      callback(results);
-    }, 250);
-  },
-};
-
-function useMentionLookupService(mentionString: string | null) {
-  const [results, setResults] = useState<string[]>([]);
-
-  useEffect(() => {
-    if (mentionString === null) {
-      setResults([]);
-      return;
-    }
-
-    const cachedResults = mentionsCache.get(mentionString);
-    if (cachedResults === null) {
-      return;
-    }
-    if (cachedResults !== undefined) {
-      setResults(cachedResults);
-      return;
-    }
-
-    mentionsCache.set(mentionString, null);
-    lookupService.search(mentionString, (newResults) => {
-      mentionsCache.set(mentionString, newResults);
-      setResults(newResults);
-    });
-  }, [mentionString]);
-
-  return results;
-}
 
 function checkForAtSignMentions(
   text: string,
@@ -202,15 +161,13 @@ export function MentionPlugin() {
   const { dir } = useLanguage();
   const [queryString, setQueryString] = useState<string | null>(null);
 
-  const results = useMentionLookupService(queryString);
-
-  const options = useMemo(
-    () =>
-      results
-        .slice(0, MAX_SUGGESTIONS)
-        .map((result) => new MentionTypeaheadOption(result)),
-    [results],
-  );
+  const options = useMemo(() => {
+    if (queryString === null) return [];
+    const query = queryString.toLowerCase();
+    return MENTIONS.filter((name) => name.toLowerCase().includes(query))
+      .slice(0, MAX_SUGGESTIONS)
+      .map((name) => new MentionTypeaheadOption(name));
+  }, [queryString]);
 
   const onSelectOption = useCallback(
     (

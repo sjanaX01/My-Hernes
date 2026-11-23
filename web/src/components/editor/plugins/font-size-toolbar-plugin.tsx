@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { $getRoot, $getSelection } from "lexical";
 
@@ -28,11 +28,9 @@ export function FontSizeToolbarPlugin() {
   const fontSize = useFormatStateValue("fontSize");
   const isEditable = useLexicalEditable();
   const currentSize = Number.parseInt(fontSize, 10) || DEFAULT_FONT_SIZE;
-  const [inputValue, setInputValue] = useState(String(currentSize));
-
-  useEffect(() => {
-    setInputValue(String(currentSize));
-  }, [currentSize]);
+  const [draft, setDraft] = useState<{ size: number; value: string } | null>(null);
+  const inputValue = draft?.size === currentSize ? draft.value : String(currentSize);
+  if (draft && draft.size !== currentSize) setDraft(null);
 
   const updateFontSize = (size: number) => {
     const next = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, size));
@@ -44,9 +42,8 @@ export function FontSizeToolbarPlugin() {
 
   const commitInput = () => {
     const parsed = Number.parseInt(inputValue, 10);
-    if (Number.isNaN(parsed)) {
-      setInputValue(String(currentSize));
-    } else {
+    setDraft(null);
+    if (!Number.isNaN(parsed)) {
       updateFontSize(parsed);
     }
   };
@@ -79,7 +76,7 @@ export function FontSizeToolbarPlugin() {
         value={inputValue}
         className="h-7 w-11 px-1 text-center md:text-[0.8rem]"
         onChange={(event) => {
-          setInputValue(event.target.value);
+          setDraft({ size: currentSize, value: event.target.value });
         }}
         onBlur={commitInput}
         onKeyDown={(event) => {
@@ -87,7 +84,7 @@ export function FontSizeToolbarPlugin() {
             event.preventDefault();
             commitInput();
           } else if (event.key === "Escape") {
-            setInputValue(String(currentSize));
+            setDraft(null);
           }
         }}
       />
