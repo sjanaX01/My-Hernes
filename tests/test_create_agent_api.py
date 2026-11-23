@@ -1,4 +1,3 @@
-from functools import partial
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,15 +30,17 @@ class CreateAgentApiTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / "agent.json"
         patches = [
-            patch("api.v1.api.build_agent", partial(main.create_agent, path=self.path), create=True),
-            patch("api.v1.api.load_agents", partial(main.load_agents, path=self.path), create=True),
+            patch.object(main, "AGENT_PATH", self.path),
             patch("main.get_provider", side_effect=lambda provider, model: LocalProvider(model)),
             patch.object(api.provider_registry, "get_class", return_value=LocalProvider),
         ]
         for item in patches:
             item.start()
             self.addCleanup(item.stop)
-        self.client = TestClient(api.app)
+        key_patch = patch.dict("os.environ", {"MYHERNES_API_TOKEN": "unit-test-token-that-never-leaves-tests"})
+        key_patch.start()
+        self.addCleanup(key_patch.stop)
+        self.client = TestClient(api.app, headers={"Authorization": "Bearer unit-test-token-that-never-leaves-tests"})
         self.addCleanup(self.client.close)
 
     def test_creates_and_persists_request_fields_and_returns_json(self):
@@ -76,6 +77,38 @@ class CreateAgentApiTests(unittest.TestCase):
         loaded = self.client.get("/v1/load_agents")
         self.assertEqual(loaded.status_code, 200, loaded.text)
         self.assertEqual(loaded.json(), [first.json(), second.json()])
+
+    def test_profile_updates_preserve_other_fields_and_can_clear_avatar(self):
+        avatar = {
+            "color": "#aabbcc", "symbol": "R",
+            "image": "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+        }
+        created = self.client.post("/v1/create_agent", json={
+            "name": "Research", "identity": "A researcher", "behavior": "Work carefully",
+            "system_prompt": "Cite all claims", "avatar": avatar, "tools": [],
+        })
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(created.json()["avatar"], avatar)
+        agent_id = created.json()["id"]
+        with patch.object(LocalProvider, "is_configured", return_value=False):
+            updated = self.client.patch(f"/v1/agents/{agent_id}", json={"name": "Analyst", "avatar": None})
+            self.assertEqual(updated.status_code, 200, updated.text)
+            self.assertEqual(updated.json(), {**created.json(), "name": "Analyst", "avatar": None})
+            self.assertEqual(self.client.get("/v1/load_agents").json(), [updated.json()])
+        self.assertEqual(self.client.patch("/v1/agents/missing", json={"name": "Other"}).status_code, 404)
+
+    def test_rejects_duplicate_ids_and_avatar_type_mismatches(self):
+        original = self.client.post("/v1/create_agent", json={"id": "example", "name": "First"})
+        self.assertEqual(original.status_code, 201)
+        duplicate = self.client.post("/v1/create_agent", json={"id": "example", "name": "Second"})
+        self.assertEqual(duplicate.status_code, 409)
+        invalid = self.client.patch("/v1/agents/example", json={
+            "avatar": {"color": "#aabbcc", "symbol": "X", "image": "data:image/png;base64,PGh0bWw+"}
+        })
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(self.client.get("/v1/load_agents").json(), [original.json()])
+        tools = self.client.get("/v1/tools").json()["tools"]
+        self.assertIn("web_search_tool", {tool["name"] for tool in tools})
 
     def test_load_agents_reports_invalid_storage(self):
         self.path.write_text("{broken", encoding="utf-8")

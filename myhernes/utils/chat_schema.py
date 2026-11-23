@@ -42,6 +42,7 @@ class SessionHistory(BaseModel):
     name: str | None
     provider_id: str
     model: str
+    agent_id: str | None = None
     messages: list[ChatMessage]
 
 
@@ -56,6 +57,7 @@ class SelectionData(EventData):
 
 class SessionData(SelectionData):
     session_id: str
+    agent_id: str | None = None
 
 
 class MessageStartData(SelectionData):

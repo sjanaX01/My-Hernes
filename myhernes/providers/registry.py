@@ -45,9 +45,11 @@ class ProviderRegistry:
         from . import (  # noqa: F401
             anthropic,
             azure_openai,
+            codex,
             cohere,
             fireworks,
             gemini,
+            google_cloud,
             groq,
             mistral,
             nvidia,

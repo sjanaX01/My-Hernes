@@ -51,7 +51,7 @@ class Settings:
     model: str = _setting("model", "gemini-3.5-flash-lite")
     sessions_dir: str = _setting("sessions_dir", "./sessions")
     effort: str = _setting("effort", "medium")
-    approval: str = _setting("approval", "auto")
+    approval: str = _setting("approval", "ask")
     system_prompt: str = _setting("system_prompt", "You are a helpful assistant.")
     api_key_env: str = _setting("api_key_env", "GOOGLE_API_KEY")
     api_key: str | None = os.getenv(api_key_env)

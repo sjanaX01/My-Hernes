@@ -1,10 +1,10 @@
 from typing import List
 from pydantic import BaseModel, Field
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, ToolException
 from langchain_core.tools.base import ArgsSchema
 
 from myhernes.tools.utils.registry import registry
-from myhernes.tools.files import _PROJECT_ROOT
+from myhernes.tools.files import _PROJECT_ROOT, _safe
 
 import logging
 log = logging.getLogger(__name__)
@@ -35,44 +35,45 @@ class PlanTool(BaseTool):
     description: str = (
         "Track a task plan across turns and sessions (like Codex update_plan / VS Code "
         "#todos). With action='update', give the FULL ordered list of items, each "
-        "{'task': str, 'status': 'pending'|'in_progress'|'completed'} — include "
+        "{'task': str, 'status': 'pending'|'in_progress'|'completed'} â€” include "
         "unchanged items too. Call it whenever plan state changes. action='read' "
         "shows the current plan."
     )
     args_schema: ArgsSchema | None = PlanInput
 
     def _run(self, action: str = "read", items: List[dict] | None = None) -> str:
+        path = _safe(str(_PLAN_PATH), state_file=True)
         if action == "read":
-            if not _PLAN_PATH.is_file():
+            if not path.is_file():
                 return "(no plan yet; create one with action='update')"
             try:
                 import json
-                stored = json.loads(_PLAN_PATH.read_text(encoding="utf-8")).get("items", [])
-            except (OSError, ValueError) as e:
-                return f"Error reading plan: {e}"
+                stored = json.loads(path.read_text(encoding="utf-8")).get("items", [])
+            except (OSError, ValueError):
+                raise ToolException("Error reading plan.") from None
             return _render(stored)
 
         if action != "update":
-            return f"Error: unknown action {action!r}; use 'update' or 'read'."
+            raise ToolException(f"Error: unknown action {action!r}; use 'update' or 'read'.")
         if not items:
-            return "Error: items must be a non-empty list (or use action='read')."
+            raise ToolException("Error: items must be a non-empty list (or use action='read').")
 
         cleaned = []
         for i, it in enumerate(items, 1):
             task = str(it.get("task", "")).strip()
             status = str(it.get("status", "pending")).strip()
             if not task:
-                return f"Error: item {i} has an empty 'task'."
+                raise ToolException(f"Error: item {i} has an empty 'task'.")
             if status not in _STATUS_OK:
-                return f"Error: item {i} status {status!r} invalid; use one of {sorted(_STATUS_OK)}."
+                raise ToolException(f"Error: item {i} status {status!r} invalid; use one of {sorted(_STATUS_OK)}.")
             cleaned.append({"task": task, "status": status})
 
         try:
             import json
-            _PLAN_PATH.parent.mkdir(parents=True, exist_ok=True)
-            _PLAN_PATH.write_text(json.dumps({"items": cleaned}, indent=2), encoding="utf-8")
-        except OSError as e:
-            return f"Error writing plan: {e}"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"items": cleaned}, indent=2), encoding="utf-8")
+        except OSError:
+            raise ToolException("Error writing plan.") from None
 
         n_done = sum(1 for x in cleaned if x["status"] == "completed")
         log.info("plan update: %d items (%d completed)", len(cleaned), n_done)

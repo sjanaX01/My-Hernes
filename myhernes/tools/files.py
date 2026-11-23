@@ -1,18 +1,20 @@
 import fnmatch
 import os
 import re
+import stat
 from pathlib import Path
 from pydantic import BaseModel, Field
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, ToolException
 from langchain_core.tools.base import ArgsSchema
 
+from config import ROOT_DIR
 from myhernes.tools.utils import registry
 from myhernes.tools.utils.shell import truncate
 
 import logging
 log = logging.getLogger(__name__)
 
-_PROJECT_ROOT = Path.cwd().resolve()
+_PROJECT_ROOT = ROOT_DIR.resolve()
 
 # Directories and files never worth searching - dependencies, caches, state.
 _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".next",
@@ -21,23 +23,96 @@ _SKIP_FILES = {".env", "uv.lock", "bun.lock", "package-lock.json"}
 _MAX_FILE_BYTES = 1_000_000
 
 
-def _safe(path_str: str) -> Path:
-    """Resolve a tool-supplied path inside the project root; never escape it."""
-    p = Path(path_str)
-    if not p.is_absolute():
-        p = _PROJECT_ROOT / p
-    p = p.resolve()
-    if p != _PROJECT_ROOT and _PROJECT_ROOT not in p.parents:
-        raise PermissionError(f"path escapes the project root: {path_str}")
-    return p
+_SENSITIVE_NAMES = {
+    ".agent", ".cloud-attachments", ".git", ".ssh", ".aws", ".gnupg",
+    ".kube", ".config", ".docker", ".azure", ".gcloud", ".npmrc",
+    ".pypirc", ".netrc", "_netrc", ".git-credentials", "credentials",
+    "secrets", "config.json", "agent.json", "id_rsa", "id_ed25519", "id_ecdsa",
+    "id_dsa",
+}
+_SENSITIVE_SUFFIXES = (".pem", ".key", ".pfx", ".p12", ".kdbx", ".sqlite", ".sqlite3", ".db")
 
 
-def _iter_project_files(start: Path):
+def _protected(part: str) -> bool:
+    name = part.casefold()
+    return (
+        name in _SENSITIVE_NAMES or name in _SKIP_DIRS
+        or name.startswith((".env", "credentials.", "secrets.", "client_secret", "application_default_credentials."))
+        or name.endswith(_SENSITIVE_SUFFIXES)
+    )
+
+
+def _safe(path_str: str, *, state_file: bool = False) -> Path:
+    """Confine access to the repository and refuse linked or protected entries."""
+    path = Path(path_str)
+    if not path.is_absolute():
+        if path.anchor:
+            raise PermissionError("Path is outside the project.")
+        path = _PROJECT_ROOT / path
+    try:
+        parts = path.relative_to(_PROJECT_ROOT).parts
+    except ValueError:
+        raise PermissionError("Path is outside the project.") from None
+
+    current = _PROJECT_ROOT
+    for index, part in enumerate(parts):
+        allowed_state = state_file and index == 0 and part == ".agent"
+        if (
+            part == ".." or ":" in part or part.rstrip(" .") != part
+            or (os.name == "nt" and (Path(part).is_reserved() or "~" in part))
+            or (_protected(part) and not allowed_state)
+        ):
+            raise PermissionError("Path is restricted.")
+        current /= part
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            continue
+        if (
+            stat.S_ISLNK(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))
+            or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1)
+        ):
+            raise PermissionError("Linked or special paths are restricted.")
+    return current
+
+
+def _iter_project_files(start: Path, *, include_dirs: bool = False):
     for dirpath, dirnames, filenames in os.walk(start):
-        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".git")]
-        for f in filenames:
-            if f not in _SKIP_FILES:
-                yield Path(dirpath) / f
+        directory = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if _visible(directory / d)]
+        if include_dirs:
+            yield from (directory / name for name in dirnames)
+        for name in filenames:
+            path = directory / name
+            if name.casefold() not in _SKIP_FILES and _visible(path):
+                yield path
+
+
+def _matches_glob(parts: tuple[str, ...], pattern: tuple[str, ...]) -> bool:
+    if not pattern:
+        return not parts
+    if pattern[0] == "**":
+        return any(_matches_glob(parts[index:], pattern[1:]) for index in range(len(parts) + 1))
+    return bool(parts and fnmatch.fnmatch(parts[0], pattern[0])
+                and _matches_glob(parts[1:], pattern[1:]))
+
+
+def _visible(path: Path) -> bool:
+    try:
+        _safe(str(path))
+        return True
+    except OSError:
+        return False
+
+
+def _bounded_text(path: Path) -> str:
+    with path.open("rb") as stream:
+        data = stream.read(_MAX_FILE_BYTES + 1)
+    if len(data) > _MAX_FILE_BYTES:
+        raise ToolException("File exceeds the size limit.")
+    return data.decode("utf-8", errors="replace")
 
 
 class ReadFileInput(BaseModel):
@@ -57,14 +132,16 @@ class ReadFileTool(BaseTool):
     def _run(self, path: str, offset: int = 1, limit: int = 2000) -> str:
         try:
             p = _safe(path)
-        except PermissionError as e:
-            return f"Error: {e}"
+        except PermissionError:
+            raise ToolException("Path is restricted or inaccessible.") from None
+        if p.is_dir():
+            raise ToolException("Path is a directory. Use list_dir.")
         try:
-            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = _bounded_text(p).splitlines()
         except FileNotFoundError:
-            return f"Error: not found: {path}"
+            raise ToolException(f"Error: not found: {path}")
         except IsADirectoryError:
-            return f"Error: {path} is a directory; use list_dir."
+            raise ToolException(f"Error: {path} is a directory; use list_dir.")
 
         window = lines[offset - 1: offset - 1 + limit]
         if not window:
@@ -87,14 +164,14 @@ class ListDirTool(BaseTool):
     def _run(self, path: str = ".") -> str:
         try:
             p = _safe(path)
-        except PermissionError as e:
-            return f"Error: {e}"
+        except PermissionError:
+            raise ToolException("Path is restricted or inaccessible.") from None
         if not p.is_dir():
-            return f"Error: not a directory: {path}"
+            raise ToolException(f"Error: not a directory: {path}")
         try:
-            entries = sorted(p.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower()))
-        except PermissionError as e:
-            return f"Error: {e}"
+            entries = sorted((entry for entry in p.iterdir() if _visible(entry)), key=lambda e: (not e.is_dir(), e.name.lower()))
+        except PermissionError:
+            raise ToolException("Path is restricted or inaccessible.") from None
         out = []
         for e in entries:
             if e.is_dir():
@@ -125,10 +202,10 @@ class WriteFileTool(BaseTool):
     def _run(self, path: str, content: str) -> str:
         try:
             p = _safe(path)
-        except PermissionError as e:
-            return f"Error: {e}"
+        except PermissionError:
+            raise ToolException("Path is restricted or inaccessible.") from None
         if len(content) > 200_000:
-            return f"Error: content too large ({len(content)} chars, max 200000)."
+            raise ToolException(f"Error: content too large ({len(content)} chars, max 200000).")
         existed = p.exists()
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
@@ -156,31 +233,32 @@ class EditFileTool(BaseTool):
     def _run(self, path: str, old_string: str, new_string: str, allow_multiple: bool = False) -> str:
         try:
             p = _safe(path)
-        except PermissionError as e:
-            return f"Error: {e}"
+        except PermissionError:
+            raise ToolException("Path is restricted or inaccessible.") from None
 
         if not old_string:
-            return "Error: old_string must be non-empty (use write_file to create a new file)."
+            raise ToolException("Error: old_string must be non-empty (use write_file to create a new file).")
         if old_string == new_string:
-            return "Error: old_string and new_string are identical; nothing to change."
+            raise ToolException("Error: old_string and new_string are identical; nothing to change.")
 
+        if p.is_dir():
+            raise ToolException("Path is a directory.")
         try:
-            text = p.read_text(encoding="utf-8", errors="replace")
+            text = _bounded_text(p)
         except FileNotFoundError:
-            return f"Error: not found: {path} (create it with write_file)"
+            raise ToolException(f"Error: not found: {path} (create it with write_file)")
         except IsADirectoryError:
-            return f"Error: {path} is a directory."
+            raise ToolException(f"Error: {path} is a directory.")
 
         count = text.count(old_string)
         if count == 0:
             # help the model debug why the match failed
-            head = old_string.strip().splitlines()[0][:80] if old_string.strip() else old_string[:80]
-            return (
+            raise ToolException(
                 f"Error: old_string not found in {path}. The match is exact, so check "
-                f"whitespace, line endings and exact wording. First line searched for: {head!r}"
+                "whitespace, line endings and exact wording."
             )
         if count > 1 and not allow_multiple:
-            return (f"Error: old_string found {count} times in {path}; it must be unique. "
+            raise ToolException(f"Error: old_string found {count} times in {path}; it must be unique. "
                     f"Add surrounding context to the match, or set allow_multiple=true "
                     f"if you really want all {count} replaced.")
 
@@ -212,18 +290,18 @@ class SearchFilesTool(BaseTool):
         try:
             rx = re.compile(pattern)
         except re.error as e:
-            return f"Error: invalid regex: {e}"
+            raise ToolException(f"Error: invalid regex: {e}")
 
         try:
             scope = _safe(path)
-        except PermissionError as e:
-            return f"Error: {e}"
+        except PermissionError:
+            raise ToolException("Path is restricted or inaccessible.") from None
         if scope.is_file():
             candidates = [scope]
         elif scope.is_dir():
-            candidates = list(_iter_project_files(scope))
+            candidates = _iter_project_files(scope)
         else:
-            return f"Error: not found: {path}"
+            raise ToolException(f"Error: not found: {path}")
 
         matches: list[str] = []
         truncated = False
@@ -231,10 +309,10 @@ class SearchFilesTool(BaseTool):
             if glob and not fnmatch.fnmatch(str(fp.relative_to(_PROJECT_ROOT)), glob):
                 continue
             try:
-                if fp.stat().st_size > _MAX_FILE_BYTES:
+                if _safe(str(fp)).stat().st_size > _MAX_FILE_BYTES:
                     continue
-                text = fp.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+                text = _bounded_text(fp)
+            except (OSError, ToolException):
                 continue
             if "\0" in text:            # binary
                 continue
@@ -274,8 +352,13 @@ class FindFilesTool(BaseTool):
 
     def _run(self, pattern: str, max_results: int = 50) -> str:
         out: list[tuple[float, str]] = []
-        for fp in _PROJECT_ROOT.glob(pattern):
-            if any(part in _SKIP_DIRS for part in fp.relative_to(_PROJECT_ROOT).parts):
+        glob_path = Path(pattern)
+        if (not glob_path.parts or glob_path.anchor or ".." in glob_path.parts
+                or len(glob_path.parts) > 32 or glob_path.parts.count("**") > 1):
+            raise ToolException("Use a relative glob inside the project.")
+        for fp in _iter_project_files(_PROJECT_ROOT, include_dirs=True):
+            relative = fp.relative_to(_PROJECT_ROOT)
+            if not _matches_glob(relative.parts, glob_path.parts):
                 continue
             try:
                 mtime = fp.lstat().st_mtime

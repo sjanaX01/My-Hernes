@@ -1,5 +1,6 @@
 from langchain_core.messages import ToolMessage, ToolCall
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, ToolException
+from pydantic import ValidationError
 
 import logging
 log = logging.getLogger(__name__)
@@ -27,10 +28,28 @@ class ToolRegistry:
         else:
             try:
                 content = str(tool.invoke(call["args"]))
-            except Exception as e:
+            except ToolException as exc:
+                status = "error"
+                content = str(exc)
+            except ValidationError:
+                status = "error"
+                content = "Invalid tool arguments."
+            except Exception:
                 status = "error"
                 log.exception("tool %s crashed", call["name"])
-                content = f"Error running {call['name']}: {e}"
+                content = "Tool execution failed."
         return ToolMessage(content=content, tool_call_id=call["id"], name=call["name"], status=status)
-    
+
+
+SAFE_DEFAULT_TOOL_NAMES = (
+    "read_file", "list_dir", "search_files", "find_files",
+    "web_search_tool", "web_fetch",
+)
+
 registry = ToolRegistry()
+
+
+def safe_default_registry() -> ToolRegistry:
+    """Select only explicitly allowed tools from the registered catalog."""
+    available = {tool.name: tool for tool in registry.all()}
+    return ToolRegistry([available[name] for name in SAFE_DEFAULT_TOOL_NAMES])

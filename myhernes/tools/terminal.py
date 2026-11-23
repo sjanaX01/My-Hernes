@@ -1,60 +1,59 @@
 # tools/terminal.py
-from typing import Any, Callable, Optional, Type, Annotated
+import sys
+from typing import Any, Callable
 from pydantic import BaseModel, Field
-from langchain_core.tools import BaseTool
-from .utils.shell import Shell, truncate
-from myhernes.tools.utils.approval import Approver
-from myhernes.tools.utils.shell import create_shell
-import atexit
-from config import Settings as st
+from langchain_core.tools import BaseTool, ToolException
+from config import ROOT_DIR, Settings
 from myhernes.tools.utils import registry
+from myhernes.tools.utils.approval import Approver
+from myhernes.tools.utils.shell import StatelessShell, truncate
 from langchain_core.tools.base import ArgsSchema
 
-import logging
-log = logging.getLogger(__name__)
 
 def ask_user(command: str) -> bool:
-    return input(f"\nRun `{command}`? [y/N] ").strip().lower() == "y"
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f"\nRun `{command!r}`? [y/N] ").strip().lower() == "y"
+    except (EOFError, OSError):
+        return False
 
-# Tools Section
-shell = create_shell()
-atexit.register(shell.close)
 
 # Tool schema 
 class TerminalInput(BaseModel):
-    command: str = Field(description="Shell command to run (bash). Must be non-interactive.")
+    command: str = Field(description="Shell command to run. Must be non-interactive.")
     timeout: int = Field(default=30, ge=1, le=600, description="Timeout in seconds")
 
 
 class TerminalTool(BaseTool):
     name: str = "terminal"
     description: str = (
-        "Run a shell command in a persistent bash session and return its exit code, "
-        "working directory and combined stdout/stderr. State persists between calls: "
-        "`cd` and `export` carry over. Commands must be non-interactive (no editors, "
-        "no prompts, no `less`). Use flags like `-y`. For long-running servers, run "
-        "them in the background with `&` and redirect output to a file."
+        "Run a non-interactive shell command after explicit user approval. "
+        "Returns the exit code, working directory and output. "
+        "Each command starts fresh in the project directory."
     )
     args_schema: ArgsSchema | None = TerminalInput
 
-    shell: Any = shell                                     # a Shell instance
-    approver: Optional[Callable[[str], bool]] = Approver(ask_user, mode=st.approval)
+    shell: Any = Field(default_factory=lambda: StatelessShell(str(ROOT_DIR)))
+    approver: Callable[[str], bool] | None = Field(
+        default_factory=lambda: Approver(ask_user, mode=Settings.approval),
+    )
 
     def _run(self, command: str, timeout: int = 30) -> str:
-        if self.approver and not self.approver(command):
-            return "Command was rejected by the user. Do not retry it; ask what to do instead."
+        if self.approver is None or not self.approver(command):
+            raise ToolException("Command requires explicit user approval. Do not retry it.")
 
         r = self.shell.run(command, timeout=timeout)
 
         if r.timed_out:
-            status = (f"TIMED OUT after {timeout}s. The shell was restarted, so any "
-                      f"unsaved shell state (exported variables) is gone.")
-        elif r.exit_code is None:
-            status = "exit_code: unknown"
-        else:
-            status = f"exit_code: {r.exit_code}"
-
+            raise ToolException(f"Command timed out after {timeout} seconds.")
+        if r.exit_code is None:
+            raise ToolException("Shell exited without reporting a status.")
         body = truncate(r.output) or "(no output)"
-        return f"{status}\ncwd: {r.cwd}\n--- output ---\n{body}"
-    
+        result = f"exit_code: {r.exit_code}\ncwd: {r.cwd}\n--- output ---\n{body}"
+        if r.exit_code != 0:
+            raise ToolException(result)
+        return result
+
+
 registry.register(TerminalTool())

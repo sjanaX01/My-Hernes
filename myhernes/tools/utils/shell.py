@@ -21,11 +21,12 @@ class ShellResult:
 
 
 def _clean_env() -> dict[str, str]:
-    """Environment for the child shell: no API keys, no pagers."""
-    env = {
-        k: v for k, v in os.environ.items()
-        if not k.endswith(("_API_KEY", "_TOKEN", "_SECRET"))
+    """Pass through only operating-system variables the shell needs."""
+    allowed = {
+        "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP",
+        "TMPDIR", "LANG", "LC_ALL",
     }
+    env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
     env.update(PAGER="cat", GIT_PAGER="cat", TERM="dumb")
     return env
 
@@ -92,7 +93,7 @@ class PersistentShell(Shell):
 
 
     def run(self, command: str, timeout: int = 30) -> ShellResult:
-        log.info("shell run: %s (timeout=%ds)", _short(command), timeout)
+        log.info("shell run (timeout=%ds)", timeout)
 
         with self._lock:
             if self._proc.poll() is not None:

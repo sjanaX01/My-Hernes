@@ -1,7 +1,7 @@
 [project]
 name = "myhernes"
 version = "0.1.0"
-description = "Add your description here"
+description = "A local multi-agent chat workspace"
 readme = "README.md"
 authors = [
     { name = "Subhadip Jana", email = "subhadipjana69@gmail.com" }
@@ -19,7 +19,10 @@ dependencies = [
     "langchain-openai>=1.0.0",
     "langchain-nvidia-ai-endpoints",
     "langchain-openrouter>=0.2.9",
-    "langchian>=0.2.5",
+    "uvicorn>=0.54.0",
+    "pyjwt[crypto]>=2.12,<3",
+    "pywin32>=308 ; sys_platform == 'win32'",
+    "filelock>=3.20,<4",
 ]
 
 [project.scripts]

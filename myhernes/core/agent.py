@@ -18,8 +18,13 @@ from myhernes.tools.utils.registry import ToolRegistry
 
 log = logging.getLogger(__name__)
 
-MAX_STEPS = 9999
-MAX_TOOL_OUTPUT_CHARS = 12_000  # Prevent a huge terminal dump from blowing up context
+MAX_STEPS = 32
+MAX_TOOL_OUTPUT_CHARS = 12_000  # Prevent large tool output from exhausting the context window
+CLIENT_ERROR_MESSAGE = "The agent could not complete this turn."
+
+
+class _EmptyModelResponse(RuntimeError):
+    pass
 
 
 EventType = Literal[
@@ -44,11 +49,6 @@ class AgentEvent:
         return asdict(self)
 
 
-def _short(obj: Any, n: int = 200) -> str:
-    s = str(obj)
-    return s if len(s) <= n else s[:n] + f"...(+{len(s) - n})"
-
-
 def _truncate_tool_output(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
     """Caps large tool outputs (e.g. long terminal logs) to protect the context window."""
     if len(text) <= limit:
@@ -69,6 +69,9 @@ class AIAgent:
         name: str = "Jine",
         title: str = "",
         description: str = "",
+        identity: str = "",
+        behavior: str = "",
+        avatar: dict | None = None,
     ):
         self.id = id or str(uuid4())
         self.name = name
@@ -78,6 +81,9 @@ class AIAgent:
         self.system_prompt = system_prompt
         self.reasoning_effort = reasoning_effort
         self.description = description
+        self.identity = identity
+        self.behavior = behavior
+        self.avatar = avatar
 
     def _generate(
         self, session: ChatSession
@@ -111,7 +117,7 @@ class AIAgent:
             log.debug("usage: %s", full.usage_metadata)
 
         if full is None:
-            raise RuntimeError("Model returned no output")
+            raise _EmptyModelResponse("Model returned no output")
 
         # Keep original provider content, including signed reasoning, for context.
         # Ordered display parts live separately in metadata.
@@ -150,7 +156,7 @@ class AIAgent:
                             content=(
                                 "Generate a short, descriptive title for this conversation "
                                 "based on the user's first message. "
-                                "Use 3–6 words. Return only the title, without quotes."
+                                "Use 3â€“6 words. Return only the title, without quotes."
                             )
                         ),
                         HumanMessage(content=message_text(userMessage.content)[:1000] or "Conversation about attached files"),
@@ -177,7 +183,7 @@ class AIAgent:
                     tool_args = call.get("args", {})
                     tool_id = call.get("id", "")
 
-                    log.info("tool call: %s args=%s", tool_name, _short(tool_args))
+                    log.info("tool call: %s", tool_name)
                     yield AgentEvent(
                         type="tool_start",
                         data={"message_id": message_id, "id": tool_id, "name": tool_name, "args": tool_args},
@@ -188,18 +194,16 @@ class AIAgent:
                         tool_msg.content = _truncate_tool_output(
                             message_text(tool_msg.content)
                         )
-                    except Exception as e:
+                    except Exception:
                         log.exception("Tool execution failed: %s", tool_name)
                         tool_msg = ToolMessage(
-                            content=f"Error executing tool: {e}",
+                            content="Tool execution failed.",
                             tool_call_id=tool_id,
                             name=tool_name,
                             status="error",
                         )
 
-                    log.info(
-                        "tool result: %s -> %s", tool_name, _short(tool_msg.content)
-                    )
+                    log.info("tool result: %s (%s)", tool_name, tool_msg.status)
                     session.messages.append(tool_msg)
 
                     yield AgentEvent(
@@ -226,25 +230,26 @@ class AIAgent:
                 )
                 yield AgentEvent(type="step_limit", data={"max_steps": MAX_STEPS})
 
-        except GeneratorExit:
-            # Client disconnected mid-stream; FastAPI is cancelling this
-            # generator. Never swallow or re-yield during GeneratorExit.
+            session.save_session()
+
+        except (GeneratorExit, KeyboardInterrupt):
+            log.info("Turn cancelled, rolling back %d messages", len(session.messages) - checkpoint)
             del session.messages[checkpoint:]
-            log.info("stream cancelled by client, rolled back %d messages", len(session.messages) - checkpoint)
             raise
 
-        except BaseException as exc:
+        except Exception as exc:
             log.exception(
                 "call failed, rolling back %d messages",
                 len(session.messages) - checkpoint,
             )
             del session.messages[checkpoint:]
-            yield AgentEvent(type="error", data={"message": str(exc)})
+            message = CLIENT_ERROR_MESSAGE
+            if isinstance(exc, _EmptyModelResponse):
+                message = "Model returned no output"
+            yield AgentEvent(type="error", data={"message": message})
             raise
 
         usage = getattr(agent_reply, "usage_metadata", None) if agent_reply else {}
-        session.save_session()
-
         yield AgentEvent(
             type="turn_complete",
             data={
@@ -310,7 +315,7 @@ class AIAgent:
                 self.call(userMessage, session, stream_output=True)
                 print()
             except KeyboardInterrupt:
-                print("\n[interrupted — call cancelled, session rolled back]")
+                print("\n[interrupted â€” call cancelled, session rolled back]")
             except Exception as e:
                 log.exception("call failed")
-                print(f"\n[call failed: {e} — rolled back, try again]")
+                print(f"\n[call failed: {e} â€” rolled back, try again]")

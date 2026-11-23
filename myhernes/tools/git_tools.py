@@ -1,12 +1,13 @@
 import subprocess
+import sys
 from typing import List
 from pydantic import BaseModel, Field
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, ToolException
 from langchain_core.tools.base import ArgsSchema
 
 from myhernes.tools.utils.registry import registry
 from myhernes.tools.files import _safe, _PROJECT_ROOT
-from myhernes.tools.utils.shell import truncate
+from myhernes.tools.utils.shell import _clean_env, truncate
 
 import logging
 log = logging.getLogger(__name__)
@@ -18,8 +19,8 @@ def _git(args: List[str]) -> tuple[int, str]:
     """Run one git command in the project root; never raises on nonzero exit."""
     try:
         p = subprocess.run(
-            ["git", *args], cwd=_PROJECT_ROOT, capture_output=True,
-            text=True, timeout=_TIMEOUT,
+            ["git", "--literal-pathspecs", *args], cwd=_PROJECT_ROOT, capture_output=True,
+            text=True, timeout=_TIMEOUT, env=_clean_env(), stdin=subprocess.DEVNULL,
         )
     except FileNotFoundError:
         return 127, "Error: git executable not found on PATH."
@@ -33,7 +34,7 @@ def _git(args: List[str]) -> tuple[int, str]:
 def _ensure_repo() -> str | None:
     rc, out = _git(["rev-parse", "--is-inside-work-tree"])
     if rc != 0 or out.strip() != "true":
-        return f"Error: {_PROJECT_ROOT} is not inside a git repository.\n{out}"
+        return "Project is not inside a Git repository."
     return None
 
 
@@ -51,9 +52,11 @@ class GitStatusTool(BaseTool):
 
     def _run(self) -> str:
         if err := _ensure_repo():
-            return err
+            raise ToolException(err)
         rc, out = _git(["status"])
         log.info("git_status")
+        if rc != 0:
+            raise ToolException("Git command failed.")
         return out
 
 
@@ -73,21 +76,21 @@ class GitDiffTool(BaseTool):
 
     def _run(self, path: str = "", staged: bool = False, max_chars: int = 8000) -> str:
         if err := _ensure_repo():
-            return err
-        args = ["diff", "--no-color"]
+            raise ToolException(err)
+        args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv"]
         if staged:
             args.append("--cached")
         if path:
             try:
                 _safe(path)
-            except PermissionError as e:
-                return f"Error: {e}"
+            except PermissionError:
+                raise ToolException("Path is restricted or inaccessible.") from None
             args.append("--")
             args.append(path)
         rc, out = _git(args)
         log.info("git_diff: %s", path or "(all)")
         if rc != 0:
-            return f"Error: git diff failed.\n{out}"
+            raise ToolException("Git diff failed.")
         return truncate(out, max_chars) if out else "(no diff: nothing " + ("staged" if staged else "unstaged") + ")"
 
 
@@ -102,16 +105,20 @@ class GitLogTool(BaseTool):
 
     def _run(self, n: int = 10) -> str:
         if err := _ensure_repo():
-            return err
+            raise ToolException(err)
         rc, out = _git(["log", "--oneline", "--decorate", f"-n{int(n)}"])
         log.info("git_log: n=%d", n)
+        if rc != 0:
+            raise ToolException("Git command failed.")
         return out
 
 
 def _ask_commit(message: str) -> bool:
+    if not sys.stdin.isatty():
+        return False
     try:
         return input(f"\n[git_commit] Proceed with commit: {message!r}? [y/N] ").strip().lower() == "y"
-    except EOFError:
+    except (EOFError, OSError):
         return False
 
 
@@ -132,29 +139,29 @@ class GitCommitTool(BaseTool):
 
     def _run(self, message: str, paths: List[str] = (), add_all: bool = False) -> str:
         if err := _ensure_repo():
-            return err
+            raise ToolException(err)
 
         # show what will change, then ALWAYS confirm (ask mode, not st.approval)
         _, preview = _git(["status", "--short"])
         if not _ask_commit(message):
             log.info("git_commit: rejected by user")
-            return "Commit was rejected by the user. Do not retry it; ask what to do instead."
+            raise ToolException("Commit requires explicit user approval. Do not retry it.")
+        try:
+            safe_paths = [_safe(path) for path in paths]
+        except PermissionError:
+            raise ToolException("Cannot stage a restricted path.") from None
         if add_all:
             rc, out = _git(["add", "-A"])
             if rc != 0:
-                return f"Error: git add -A failed.\n{out}"
-        for path in paths or []:
-            try:
-                _safe(path)
-            except PermissionError as e:
-                return f"Error: refusing to stage outside project root: {e}"
-            rc, out = _git(["add", "--", path])
+                raise ToolException("Git add failed.")
+        for path in safe_paths:
+            rc, out = _git(["add", "--", str(path)])
             if rc != 0:
-                return f"Error: git add {path} failed.\n{out}"
+                raise ToolException(f"Error: git add {path} failed.")
 
         rc, out = _git(["commit", "-m", message])
         if rc != 0:
-            return f"Error: commit failed.\n{out}"
+            raise ToolException("Git commit failed.")
         log.info("git_commit: %r", message[:80])
         return out + f"\n(pre-commit tree state was: {preview or '(clean)'})"
 registry.register(GitStatusTool())

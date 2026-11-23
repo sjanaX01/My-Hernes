@@ -1,88 +1,167 @@
-import os
+from base64 import b64decode
+from binascii import Error as Base64Error
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Literal, Type
-from threading import Lock
+
+from langchain_core.messages import HumanMessage
 import time
 
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from hashlib import sha256
+from threading import Lock
+
+from fastapi import FastAPI, HTTPException, Depends, Query
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from api.v1 import codex_auth, google_auth
+from api.v1 import session_catalog
+from api.v1.access import WorkspaceAccess, CallbackLogFilter, workspace_token
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from config import Settings as st
-from main import create_agent as build_agent, load_agents
+from main import (
+    AGENT_PROFILE_LOCK, DuplicateAgentId, agent_from_profile, create_agent as build_agent,
+    read_agent_profile, read_agent_profiles, update_agent_profile,
+)
 from myhernes.core.agent import AIAgent
-from myhernes.utils.chat_schema import SessionHistory, chat_event, chat_messages, message_text
+from myhernes.utils.chat_schema import ChatMessage, SessionHistory, chat_event, chat_messages
 from myhernes.providers.base import ChatProvider
 from myhernes.providers.registry import provider_registry
 from myhernes.utils.user_message import UserContent, build_human_message, MAX_MESSAGE_BYTES
 
 from myhernes.session import ChatSession, load_session, session_turn_lock
 from fastapi.responses import StreamingResponse
-from myhernes.tools.utils.registry import registry
+from myhernes.tools.utils.registry import registry, safe_default_registry
 
-app = FastAPI()
-# Dev-friendly: allow the configured origin plus common Next.js dev ports
-# (3000 can be occupied by another local app, pushing the dev server to 3001/3002).
-_dev_ports = [f"http://localhost:{port}" for port in (3000, 3001, 3002)]
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[os.getenv("FRONTEND_ORIGIN", "http://localhost:3000"), *_dev_ports],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    workspace_token()
+    yield
+
+
+_providers_lock = Lock()
+_PROVIDERS_CACHE = {"data": None, "timestamp": 0.0, "revision": 0}
+
+
+def invalidate_providers():
+    with _providers_lock:
+        _PROVIDERS_CACHE["data"] = None
+        _PROVIDERS_CACHE["revision"] += 1
+
+
+app = FastAPI(lifespan=lifespan)
+app.add_middleware(WorkspaceAccess, on_connection_change=invalidate_providers)
+app.include_router(google_auth.router)
+app.include_router(codex_auth.router)
+logging.getLogger("uvicorn.access").addFilter(CallbackLogFilter())
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, exc):
+    # Pydantic errors include the submitted input and sometimes a nested
+    # exception. Neither belongs in a response from a credential endpoint.
+    return JSONResponse({"detail": [
+        {"loc": error["loc"], "type": error["type"], "msg": error["msg"]}
+        for error in exc.errors()
+    ]}, status_code=422)
+
 
 logger = logging.getLogger(__name__)
 SESSION_DIRECTORY = Path(st.sessions_dir)
-_AGENT_CREATION_LOCK = Lock()
 
 
-class CreateAgentBody(BaseModel):
+class AgentAvatar(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    color: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
+    symbol: str = Field(max_length=24)
+    image: str | None = Field(default=None, max_length=700_000)
+
+    @field_validator("image")
+    @classmethod
+    def validate_raster_image(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        header, _, payload = value.partition(",")
+        formats = {
+            "data:image/png;base64": lambda image: image.startswith(b"\x89PNG\r\n\x1a\n") and image.endswith(b"IEND\xaeB`\x82"),
+            "data:image/jpeg;base64": lambda image: image.startswith(b"\xff\xd8\xff") and image.endswith(b"\xff\xd9"),
+            "data:image/webp;base64": lambda image: image.startswith(b"RIFF") and image[8:12] == b"WEBP"
+            and int.from_bytes(image[4:8], "little") + 8 == len(image),
+            "data:image/gif;base64": lambda image: image.startswith((b"GIF87a", b"GIF89a")) and image.endswith(b";"),
+        }
+        if header not in formats:
+            raise ValueError("Avatar image must be PNG, JPEG, WebP, or GIF")
+        try:
+            image = b64decode(payload, validate=True)
+        except (Base64Error, ValueError) as exc:
+            raise ValueError("Avatar image is not valid base64") from exc
+        if len(image) > 512 * 1024:
+            raise ValueError("Avatar image must be at most 512 KiB")
+        if len(image) < 16 or not formats[header](image):
+            raise ValueError("Avatar image data does not match its format")
+        return value
+
+
+class AgentProfileBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=80)
-    id: str | None = Field(default=None, min_length=1)
-    title: str = ""
-    description: str = ""
+    title: str = Field(default="", max_length=120)
+    description: str = Field(default="", max_length=1000)
     provider: str = Field(default=st.provider, min_length=1)
     model: str = Field(default=st.model, min_length=1)
     tools: list[str] | None = None
-    system_prompt: str = st.system_prompt
+    system_prompt: str = Field(default=st.system_prompt, max_length=16000)
     reasoning_effort: Literal["low", "medium", "high"] = st.effort
+    identity: str = Field(default="", max_length=4000)
+    behavior: str = Field(default="", max_length=4000)
+    avatar: AgentAvatar | None = None
 
-    @field_validator("name", "id", "provider", "model")
+    @field_validator("name", "provider", "model")
     @classmethod
-    def non_blank(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
+    def non_blank(cls, value: str) -> str:
         value = value.strip()
         if not value:
             raise ValueError("Must not be blank")
         return value
 
 
+class CreateAgentBody(AgentProfileBody):
+    id: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._-]+$")
+
+
+class UpdateAgentBody(AgentProfileBody):
+    name: str = Field(default="", min_length=1, max_length=80)
+    tools: list[str] = Field(default_factory=list)
+
+
 class AgentResponse(BaseModel):
     id: str
     name: str
-    title: str
-    description: str
+    title: str = ""
+    description: str = ""
     provider: str
     model: str
     tools: list[str]
-    system_prompt: str
-    reasoning_effort: str
+    system_prompt: str = ""
+    reasoning_effort: str = st.effort
+    identity: str = ""
+    behavior: str = ""
+    avatar: AgentAvatar | None = None
 
 class MessageBody(BaseModel):
     # Automatically generates a UUID string on the backend if not provided
-    id: str = Field(default_factory=lambda: str(uuid4()))
+    id: str = Field(default_factory=lambda: str(uuid4()), min_length=1, max_length=128)
     content: list[UserContent] = Field(min_length=1, max_length=16)
     session_id: UUID | None = None
-    provider_id: str
-    model_id: str
+    provider_id: str | None = Field(default=None, min_length=1)
+    model_id: str | None = Field(default=None, min_length=1)
+    agent_id: str | None = Field(default=None, min_length=1, max_length=128)
     thinking_effort: Literal["low", "medium", "high"] | None = None
     previous_msg_id: str | None = None
     next_msg_id: str | None = None
@@ -106,6 +185,12 @@ class MessageBody(BaseModel):
             raise ValueError("Combined message content must be at most 20 MiB")
         return self
 
+    @model_validator(mode="after")
+    def complete_model_selection(self):
+        if (self.provider_id is None) != (self.model_id is None):
+            raise ValueError("Select both the provider and model, or omit both")
+        return self
+
 class SessionSummary(BaseModel):
     session_id: UUID
     name: str
@@ -113,6 +198,7 @@ class SessionSummary(BaseModel):
     message_count: int
     provider_id: str
     model: str
+    agent_id: str | None = None
     
 class SessionModelBody(BaseModel):
     provider_id: str = Field(min_length=1)
@@ -171,7 +257,7 @@ def _select_model(
         session.save_session()
         return provider
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=409, detail="The provider configuration could not be loaded") from exc
 
 
 @app.get("/health")
@@ -188,52 +274,142 @@ def _load_required(session_id: str) -> ChatSession:
     return session
 
 
-def _prepare_completion(data: MessageBody) -> tuple[str, ChatProvider]:
-    # Validate and construct before sending SSE headers so invalid selections
-    # are ordinary HTTP errors. No LLM call happens here.
-    spec = _require_provider(data.provider_id)
+def _get_agent_profile(agent_id: str) -> dict:
+    try:
+        return read_agent_profile(agent_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Agent not found") from exc
+    except (OSError, ValueError, TypeError) as exc:
+        logger.exception("Could not read agent profiles")
+        raise HTTPException(status_code=500, detail="Agent profiles could not be read") from exc
+
+
+def _completion_agent(
+    data: MessageBody, session: ChatSession | None
+) -> tuple[AIAgent, str, str]:
+    if session is not None and data.agent_id is not None and session.agent_id != data.agent_id:
+        raise HTTPException(status_code=409, detail="Start a new chat to change agents")
+    agent_id = session.agent_id if session is not None else data.agent_id
+    profile = _get_agent_profile(agent_id) if agent_id is not None else None
+    if data.provider_id is not None and data.model_id is not None:
+        provider_id, model_id = data.provider_id, data.model_id
+    elif session is not None:
+        provider_id, model_id = session.provider_id, session.model
+    elif profile is not None:
+        provider_id, model_id = profile["provider"], profile["model"]
+    else:
+        provider_id, model_id = st.provider, st.model
+    spec = _require_provider(provider_id)
     if not spec.is_configured():
         raise HTTPException(status_code=409, detail=f"{spec.name} is not configured")
-    _validate_model(spec, data.model_id)
-    if data.session_id:
-        _load_required(str(data.session_id))
+    _validate_model(spec, model_id)
     try:
-        provider = provider_registry.get(data.provider_id, data.model_id)
+        provider = provider_registry.get(provider_id, model_id)
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return str(data.session_id or uuid4()), provider
+        raise HTTPException(status_code=409, detail="The provider configuration could not be loaded") from exc
+    if profile is not None:
+        sections = [f"You are {profile['name']}."]
+        for field, label in (
+            ("description", "Purpose"), ("identity", "Identity"),
+            ("behavior", "Behavior"), ("system_prompt", "Instructions"),
+        ):
+            if value := (profile.get(field) or "").strip():
+                sections.append(f"{label}:\n{value}")
+        try:
+            agent = agent_from_profile(
+                profile, chat_provider=provider, system_prompt="\n\n".join(sections),
+                reasoning_effort=data.thinking_effort,
+            )
+        except (KeyError, ValueError, TypeError) as exc:
+            logger.exception("Could not construct a saved agent")
+            raise HTTPException(status_code=500, detail="Agent configuration could not be loaded") from exc
+    else:
+        agent = AIAgent(
+            provider=provider, tools=safe_default_registry(), system_prompt=st.system_prompt,
+            reasoning_effort=data.thinking_effort or "low",
+        )
+    return agent, provider_id, model_id
 
 
-def _completion_session(session_id: str, data: MessageBody) -> ChatSession:
-    # Must run INSIDE the lock: loading before waiting loses concurrent turns.
-    session = _load_required(session_id) if data.session_id else ChatSession(session_id)
-    session.provider_id = data.provider_id
-    session.model = data.model_id
-    session.save_session()
-    return session
+def _configure_session(
+    session: ChatSession, agent: AIAgent, provider_id: str, model_id: str, agent_id: str | None
+) -> None:
+    session.provider_id = provider_id
+    session.model = model_id
+    session.agent_id = agent_id
+    if agent_id is not None:
+        session.set_system_prompt(agent.system_prompt)
+
+
+@dataclass
+class Turn:
+    data: MessageBody
+    session: ChatSession
+    human: HumanMessage
+    agent: AIAgent | None
+    replies: list[ChatMessage]
+    usage: dict | None
+
+
+def _prepare_turn(data: MessageBody):
+    # A client-supplied ID also identifies the first turn when a response is lost
+    # before the browser learns the new session ID.
+    session_id = str(data.session_id or uuid5(NAMESPACE_URL, "myhernes:chat:" + data.id))
+    human = build_human_message(data.id, data.content)
+    payload = data.model_dump_json(exclude={"id", "session_id"})
+    fingerprint = sha256(payload.encode()).hexdigest()
+    lock = session_turn_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(409, "Another turn is running in this conversation. Retry when it finishes.")
+    try:
+        existing = _load_required(session_id) if data.session_id else load_session(session_id)
+        session = existing or ChatSession(session_id)
+        for index, message in enumerate(session.messages):
+            if message.type != "human" or message.id != data.id:
+                continue
+            saved = message.response_metadata.get("request_fingerprint")
+            if (saved and saved != fingerprint) or (not saved and message.content != human.content):
+                raise HTTPException(409, "This message ID was already used for a different request.")
+            end = next((i for i in range(index + 1, len(session.messages))
+                        if session.messages[i].type == "human"), len(session.messages))
+            turn_messages = session.messages[index + 1:end]
+            replies = [m for m in chat_messages(turn_messages) if m.role == "assistant"]
+            if not replies:
+                raise HTTPException(409, "This turn has no saved reply. Check the conversation before sending again.")
+            usage = next((getattr(m, "usage_metadata", None) for m in reversed(turn_messages) if m.type == "ai"), None)
+            yield Turn(data, session, human, None, replies, usage)
+            return
+        if data.id in session.pending_turns:
+            raise HTTPException(409, "This turn was interrupted. Review its effects before sending again.",
+                                headers={"X-MyHernes-Turn": "interrupted"})
+        agent, provider_id, model_id = _completion_agent(data, existing)
+        _configure_session(session, agent, provider_id, model_id, session.agent_id or data.agent_id)
+        human.response_metadata["request_fingerprint"] = fingerprint
+        # Commit the receipt before any provider or tool call. A crash leaves an
+        # ambiguous attempt blocked until the caller chooses a new message ID.
+        session.pending_turns[data.id] = fingerprint
+        session.save_session()
+        del session.pending_turns[data.id]
+        yield Turn(data, session, human, agent, [], None)
+    finally:
+        lock.release()
 
 
 @app.post("/v1/completion")
-def get_agent_reply(data: MessageBody):
-    session_id, provider = _prepare_completion(data)
-    userMessage = build_human_message(data.id, data.content)
-    with session_turn_lock(session_id):
-        session = _completion_session(session_id, data)
-        agent = AIAgent(
-            provider=provider, tools=registry, system_prompt=st.system_prompt,
-            reasoning_effort=data.thinking_effort or "low",
-        )
-        # Same event path as streaming, including stable user/assistant IDs.
-        for _ in agent.call_evnets(userMessage, session, userMessage_id=data.id):
-            pass
-        messages = chat_messages(session.messages)
-        reply = next(message for message in reversed(messages) if message.role == "assistant")
+def get_agent_reply(turn: Turn = Depends(_prepare_turn)):
+    if turn.agent is not None:
+        try:
+            for _ in turn.agent.call_evnets(turn.human, turn.session, userMessage_id=turn.data.id):
+                pass
+        except Exception as exc:
+            logger.exception("Chat turn failed")
+            raise HTTPException(502, "The provider could not complete this response.") from exc
+        turn.replies = [m for m in chat_messages(turn.session.messages) if m.role == "assistant"]
+        turn.usage = next((getattr(m, "usage_metadata", None) for m in reversed(turn.session.messages) if m.type == "ai"), None)
+    reply = turn.replies[-1]
     return {
-        **reply.model_dump(), "session_id": session_id, "userMessage_id": data.id,
-        "type": "ai", "reply_to": data.id,
-        "usage_metadata": next(
-            (getattr(message, "usage_metadata", None) for message in reversed(session.messages) if message.type == "ai"), None,
-        ),
+        **reply.model_dump(), "session_id": turn.session.id, "agent_id": turn.session.agent_id,
+        "userMessage_id": turn.data.id, "type": "ai", "reply_to": turn.data.id, "usage_metadata": turn.usage,
     }
 
 
@@ -242,7 +418,7 @@ def get_session_history(session_id: UUID):
     session = _load_required(str(session_id))
     return SessionHistory(
         session_id=session.id, name=session.name, provider_id=session.provider_id,
-        model=session.model, messages=chat_messages(session.messages),
+        model=session.model, agent_id=session.agent_id, messages=chat_messages(session.messages),
     )
 
 
@@ -280,103 +456,48 @@ def set_session_model(session_id: UUID, data: SessionModelBody):
 
 
 @app.post("/v1/completion/stream")
-def StreamAgentReply(data: MessageBody):
-    session_id, provider = _prepare_completion(data)
-
+def stream_agent_reply(turn: Turn = Depends(_prepare_turn)):
     def frame(event_type, payload):
         return f"data: {json.dumps(chat_event(event_type, payload))}\n\n"
 
-    userMessage = build_human_message(data.id, data.content)
-    def event_generator():
-        error_sent = False
+    def events():
+        session = turn.session
         try:
-            with session_turn_lock(session_id):
-                session = _completion_session(session_id, data)
-                agent = AIAgent(
-                    provider=provider, tools=registry, system_prompt=st.system_prompt,
-                    reasoning_effort=data.thinking_effort or "low",
-                )
-                yield frame("session", {
-                    "session_id": session_id, "provider_id": session.provider_id, "model": session.model,
-                })
-                for event in agent.call_evnets(userMessage, session, userMessage_id=data.id):
-                    error_sent = error_sent or event.type == "error"
+            yield frame("session", {"session_id": session.id, "agent_id": session.agent_id,
+                                    "provider_id": session.provider_id, "model": session.model})
+            if turn.agent is None:
+                for reply in turn.replies:
+                    yield frame("message_start", {"message_id": reply.id,
+                                "provider_id": reply.provider_id or session.provider_id,
+                                "model": reply.model or session.model})
+                    yield frame("message_complete", {"message": reply.model_dump()})
+                reply = turn.replies[-1]
+                yield frame("turn_complete", {"message_id": reply.id, "content": reply.content, "usage": turn.usage or {}})
+            else:
+                for event in turn.agent.call_evnets(turn.human, session, userMessage_id=turn.data.id):
+                    if event.type == "error":
+                        continue  # The runtime re-raises; emit one public error below.
                     yield frame(event.type, event.data)
-        except Exception as exc:
-            logger.exception("stream failed")
-            if not error_sent:
-                yield frame("error", {"message": str(exc)})
+        except Exception:
+            logger.exception("Chat stream failed")
+            yield frame("error", {"message": "The provider could not complete this response."})
         yield "data: [DONE]\n\n"
 
-    return StreamingResponse(
-        event_generator(), media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 @app.get("/v1/sessions", response_model=SessionListResponse)
-def get_all_sessions():
-    if not SESSION_DIRECTORY.is_dir():
-        return {"sessions": [], "total": 0}
+def get_all_sessions(
+    limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0),
+    q: str = Query("", max_length=200), agent_id: str | None = Query(None, max_length=128),
+    sort: Literal["recent", "oldest", "name"] = "recent",
+):
+    return session_catalog.list_sessions(SESSION_DIRECTORY, limit, offset, q, agent_id, sort)
 
-    session_files = sorted(
-        SESSION_DIRECTORY.glob("*.json"),
-        key=lambda path: path.stat().st_mtime,
-        reverse=True,
-    )
-    sessions = []
-
-    for session_file in session_files:
-        try:
-            session_id = UUID(session_file.stem)
-            session = load_session(str(session_id))
-            if session is None:
-                logger.warning("Session file vanished mid-read: %s", session_file)
-                continue
-            messages = [
-                message
-                for message in session.messages
-                if getattr(message, "type", None) in {"human", "ai"}
-                and (message_text(message.content).strip() or message.response_metadata.get("user_parts"))
-            ]
-
-            name = session.name.strip() if isinstance(session.name, str) else ""
-            # Some older sessions saved a serialized provider block as the title.
-            if name.startswith("[{") and "'type'" in name:
-                name = ""
-            if not name:
-                first_userMessage = next(
-                    (
-                        message_text(message.content).strip()
-                        for message in messages
-                        if message.type == "human"
-                    ),
-                    "",
-                )
-                name = first_userMessage or "New chat"
-
-            name = " ".join(name.split())[:80]
-            sessions.append(
-                SessionSummary(
-                    session_id=session_id,
-                    name=name,
-                    updated_at=datetime.fromtimestamp(
-                        session_file.stat().st_mtime,
-                        tz=timezone.utc,
-                    ),
-                    message_count=len(messages),
-                    provider_id=session.provider_id,
-                    model=session.model,
-                )
-            )
-        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
-            logger.warning("Skipping unreadable session file %s: %s", session_file, exc)
-
-    return {"sessions": sessions, "total": len(sessions)}
 
 from concurrent.futures import ThreadPoolExecutor
 
-_PROVIDERS_CACHE = {"data": None, "timestamp": 0.0}
 CACHE_TTL = 300  # Cache for 5 minutes
 
 def _fetch_provider_dict(provider):
@@ -404,8 +525,10 @@ def _fetch_provider_dict(provider):
 @app.get("/v1/providers")
 def get_providers(refresh: bool = False):
     now = time.time()
-    if not refresh and _PROVIDERS_CACHE["data"] and (now - _PROVIDERS_CACHE["timestamp"] < CACHE_TTL):
-        return _PROVIDERS_CACHE["data"]
+    with _providers_lock:
+        revision = _PROVIDERS_CACHE["revision"]
+        if not refresh and _PROVIDERS_CACHE["data"] and now - _PROVIDERS_CACHE["timestamp"] < CACHE_TTL:
+            return _PROVIDERS_CACHE["data"]
 
     providers = provider_registry.get_all_providers()
     
@@ -417,53 +540,77 @@ def get_providers(refresh: bool = False):
         "default_provider_id": st.provider,
         "default_model": st.model,
     }
-    _PROVIDERS_CACHE["data"] = response
-    _PROVIDERS_CACHE["timestamp"] = now
+    with _providers_lock:
+        # A callback may have changed credentials while the catalogs loaded.
+        if _PROVIDERS_CACHE["revision"] == revision:
+            _PROVIDERS_CACHE["data"] = response
+            _PROVIDERS_CACHE["timestamp"] = now
     return response
+
+
+def _validate_agent_model(provider: str, model: str) -> None:
+    spec = _require_provider(provider)
+    if not spec.is_configured():
+        raise HTTPException(status_code=409, detail=f"{spec.name} is not configured")
+    _validate_model(spec, model)
+
+
+def _validate_agent_tools(tools: list[str] | None) -> None:
+    available_tools = {tool.name for tool in registry.all()}
+    unknown = [name for name in tools or [] if name not in available_tools]
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown tools: {', '.join(unknown)}")
+
+
+@app.get("/v1/tools")
+def get_tools():
+    return {"tools": [{"name": tool.name, "description": tool.description} for tool in registry.all()]}
 
 
 @app.post("/v1/create_agent", response_model=AgentResponse, status_code=201)
 def create_agent_route(data: CreateAgentBody):
     """Create and persist an agent from a JSON object; return its saved details."""
-    spec = _require_provider(data.provider)
-    if not spec.is_configured():
-        raise HTTPException(status_code=409, detail=f"{spec.name} is not configured")
-    _validate_model(spec, data.model)
-    available_tools = {tool.name for tool in registry.all()}
-    unknown = [name for name in data.tools or [] if name not in available_tools]
-    if unknown:
-        raise HTTPException(status_code=422, detail=f"Unknown tools: {', '.join(unknown)}")
+    _validate_agent_model(data.provider, data.model)
+    _validate_agent_tools(data.tools)
     try:
-        # Serialize read/append/write across requests handled by this process.
-        with _AGENT_CREATION_LOCK:
+        with AGENT_PROFILE_LOCK:
             agent = build_agent(**data.model_dump())
-    except (OSError, ValueError) as exc:
+            return read_agent_profile(agent.id)
+    except DuplicateAgentId as exc:
+        raise HTTPException(status_code=409, detail="An agent with that ID already exists") from exc
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         logger.exception("Could not create agent")
         raise HTTPException(status_code=500, detail="Agent could not be created or saved") from exc
-    return _agent_response(agent)
 
 
-def _agent_response(agent: AIAgent) -> dict:
-    return {
-        "id": agent.id,
-        "name": agent.name,
-        "title": agent.title,
-        "provider": agent.provider.id,
-        "model": agent.provider.model_id,
-        "tools": [tool.name for tool in agent.tools.all()],
-        "system_prompt": agent.system_prompt,
-        "description": agent.description,
-        "reasoning_effort": agent.reasoning_effort,
-    }
+@app.patch("/v1/agents/{agent_id}", response_model=AgentResponse)
+def update_agent_route(agent_id: str, data: UpdateAgentBody):
+    changes = data.model_dump(exclude_unset=True)
+    _validate_agent_tools(changes.get("tools"))
+    if "tools" in changes:
+        changes["tools"] = list(dict.fromkeys(changes["tools"]))
+    try:
+        with AGENT_PROFILE_LOCK:
+            current = _get_agent_profile(agent_id)
+            if not changes:
+                return current
+            provider = changes.get("provider", current["provider"])
+            model = changes.get("model", current["model"])
+            if (provider, model) != (current["provider"], current["model"]):
+                _validate_agent_model(provider, model)
+            updated = AgentResponse.model_validate({**current, **changes})
+            update_agent_profile(agent_id, changes)
+            return updated
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        logger.exception("Could not update agent")
+        raise HTTPException(status_code=500, detail="Agent could not be updated or saved") from exc
 
 
 @app.get("/v1/load_agents", response_model=list[AgentResponse])
 def load_agents_route():
     """Load and return all saved agents."""
     try:
-        with _AGENT_CREATION_LOCK:
-            agents = load_agents()
-        return [_agent_response(agent) for agent in agents]
+        return [AgentResponse.model_validate(profile) for profile in read_agent_profiles()]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         logger.exception("Could not load agents")
         raise HTTPException(status_code=500, detail="Agents could not be loaded") from exc
