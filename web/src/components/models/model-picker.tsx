@@ -129,7 +129,7 @@ export default function ModelPicker({ catalog, selection, disabled = false, load
             <span className="text-[11px] text-muted-foreground">{models.length}</span>
             <button type="button" aria-label="Refresh models" disabled={loading || disabled || choosing} onClick={onRefresh} className="rounded-md p-1.5 text-muted-foreground hover:bg-accent disabled:opacity-40"><RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} /></button>
           </header>
-          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+          <div className="min-h-0 flex-1 overflow-y-auto scrollbar-none px-2 pb-2 [&::-webkit-scrollbar]:hidden">
             {loading && <p role="status" className="px-2 py-5 text-xs text-muted-foreground">Loading models…</p>}
             {error && <p role="alert" className="px-2 py-3 text-xs leading-5 text-destructive">{error}</p>}
             {!starredView && provider?.error && <p role="alert" className="px-2 py-3 text-xs leading-5 text-destructive">{provider.error}</p>}
