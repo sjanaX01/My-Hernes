@@ -22,21 +22,25 @@ export type ChatMessage = {
   provider_id?: string | null; model?: string | null;
 };
 export type SessionHistory = ModelSelection & {
-  session_id: string; name: string | null; messages: ChatMessage[];
+  session_id: string; name: string | null; messages: ChatMessage[]; agent_id?: string | null;
 };
 export type SessionSummary = ModelSelection & {
-  session_id: string; name: string; updated_at: string; message_count: number;
+  session_id: string; name: string; updated_at: string; message_count: number; agent_id?: string | null;
 };
+export type AgentAvatarConfig = { color: string; symbol: string; image?: string | null };
 export type Agent = {
   id: string; name: string; title: string; description: string; provider: string;
   model: string; tools: string[]; system_prompt: string; reasoning_effort: string;
+  identity?: string; behavior?: string; avatar?: AgentAvatarConfig | null;
 };
+export type AgentDraft = Omit<Agent, "id" | "reasoning_effort"> & { reasoning_effort: EffortLevel };
+export type AgentTool = { name: string; description: string };
 export type StreamCompletionRequest = {
   id?: string; content: UserContent[]; session_id?: string | null; provider_id: string;
-  model_id: string; thinking_effort?: EffortLevel | null;
+  model_id: string; thinking_effort?: EffortLevel | null; agent_id?: string | null;
 };
 export type StreamEvent =
-  | { type: "session"; data: ModelSelection & { session_id: string } }
+  | { type: "session"; data: ModelSelection & { session_id: string; agent_id?: string | null } }
   | { type: "message_start"; data: ModelSelection & { message_id: string } }
   | { type: "text_delta" | "reasoning_delta"; data: { message_id: string; text: string } }
   | { type: "tool_start"; data: { message_id: string; id: string; name: string; args: Record<string, unknown> } }
@@ -46,24 +50,48 @@ export type StreamEvent =
   | { type: "step_limit"; data: { max_steps: number } }
   | { type: "error"; data: { message: string } };
 
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
+export class InterruptedTurnError extends Error {}
 
-async function request(path: string, init?: RequestInit): Promise<Response> {
-  const response = await fetch(API_BASE_URL + path, { cache: "no-store", ...init });
+export async function request(path: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  headers.set("X-MyHernes-Client", "workspace");
+  const response = await fetch("/api/workspace" + path, { cache: "no-store", ...init, headers });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.detail === "string" ? body.detail : "Request failed (" + response.status + ").");
+    const detail = body?.detail;
+    if (response.status === 409 && response.headers.get("X-MyHernes-Turn") === "interrupted") {
+      throw new InterruptedTurnError("The previous turn was interrupted and may have run tools. Review its effects. Sending again will start a new attempt.");
+    }
+    const validationMessage = Array.isArray(detail)
+      ? detail.map(issue => typeof issue?.msg === "string" ? issue.msg : "").filter(Boolean).join(" ")
+      : "";
+    throw new Error(typeof detail === "string" ? detail : validationMessage || "Request failed (" + response.status + ").");
   }
   return response;
 }
 export async function fetchProviders(signal?: AbortSignal, refresh = false): Promise<ProvidersResponse> {
   return (await request("/v1/providers" + (refresh ? "?refresh=true" : ""), { signal })).json();
 }
-export async function fetchSessions(signal?: AbortSignal): Promise<{ sessions: SessionSummary[]; total: number }> {
-  return (await request("/v1/sessions", { signal })).json();
+export async function fetchSessions(signal?: AbortSignal, options: { limit?: number; offset?: number; q?: string; agent_id?: string; sort?: string } = {}): Promise<{ sessions: SessionSummary[]; total: number }> {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(options)) if (value !== undefined) query.set(key, String(value));
+  return (await request("/v1/sessions?" + query, { signal })).json();
 }
 export async function fetchAgents(signal?: AbortSignal): Promise<Agent[]> {
   return (await request("/v1/load_agents", { signal })).json();
+}
+export async function fetchAgentTools(signal?: AbortSignal): Promise<{ tools: AgentTool[] }> {
+  return (await request("/v1/tools", { signal })).json();
+}
+export async function createAgent(draft: AgentDraft): Promise<Agent> {
+  return (await request("/v1/create_agent", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft),
+  })).json();
+}
+export async function updateAgent(id: string, changes: Partial<AgentDraft>): Promise<Agent> {
+  return (await request("/v1/agents/" + encodeURIComponent(id), {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
+  })).json();
 }
 export async function deleteSession(id: string): Promise<void> {
   await request("/v1/sessions/" + encodeURIComponent(id), { method: "DELETE" });
@@ -106,7 +134,7 @@ function parseEvent(raw: string): StreamEvent {
   const strings = (...keys: string[]) => keys.every(key => typeof data[key] === "string");
   let valid = false;
   switch (value.type) {
-    case "session": valid = strings("session_id", "provider_id", "model"); break;
+    case "session": valid = strings("session_id", "provider_id", "model") && (data.agent_id == null || typeof data.agent_id === "string"); break;
     case "message_start": valid = strings("message_id", "provider_id", "model"); break;
     case "text_delta": case "reasoning_delta": valid = strings("message_id", "text"); break;
     case "tool_start": valid = strings("message_id", "id", "name") && isRecord(data.args); break;

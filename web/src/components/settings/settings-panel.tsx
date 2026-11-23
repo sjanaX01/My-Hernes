@@ -1,44 +1,36 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
-import { Bot, Cpu, Monitor, Plug, RefreshCw, Search, Settings2, UserRound, Wrench } from "lucide-react";
+import { useEffect, useId, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from "react";
+import { Bot, Cpu, Monitor, RefreshCw, Search, Settings2, UserRound } from "lucide-react";
+import { AgentAvatar } from "@/components/agents/agent-avatar";
+import {
+  defaultPreferences, readPreferences, sameModel, savePreferences,
+  type Preferences, type SendShortcut, type ThemePreference,
+} from "@/components/settings/preferences";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { fetchAgents, fetchProviders, type Agent, type ProvidersResponse } from "@/lib/api";
+import { AccountConnections } from "@/components/settings/provider-connections";
+import { ProviderLogo } from "@/components/models/provider-logo";
 import ModelPicker from "@/components/models/model-picker";
 
 const sections = [
-  { id: "general", label: "General", icon: Settings2, keywords: "appearance theme light dark conversations shortcuts" },
-  { id: "agents", label: "Agents", icon: Bot, keywords: "assistants tools" },
-  { id: "models", label: "Models & providers", icon: Cpu, keywords: "default model provider" },
-  { id: "plugins", label: "Plugins", icon: Plug, keywords: "connections integrations" },
-  { id: "skills", label: "Skills", icon: Wrench, keywords: "instructions capabilities" },
-  { id: "profile", label: "Profile", icon: UserRound, keywords: "account name personal" },
+  { id: "general", label: "General", icon: Settings2, description: "Set your workspace theme and chat keyboard shortcut.", keywords: "appearance theme light dark system conversations shortcut enter keyboard" },
+  { id: "models", label: "Models & providers", icon: Cpu, description: "Set the default model for new chats and check provider connections.", keywords: "default model provider connection status credentials" },
+  { id: "agents", label: "Agents", icon: Bot, description: "See the assistants available in this workspace.", keywords: "assistants bots avatars tools" },
+  { id: "profile", label: "Profile", icon: UserRound, description: "Manage your name in this workspace.", keywords: "account display name personal" },
 ] as const;
 type SectionId = (typeof sections)[number]["id"];
-type Preferences = { name: string; theme: string; provider: string; model: string };
 
-function readPreferences(): Preferences {
-  try {
-    const saved = JSON.parse(localStorage.getItem("myhernes.default-model") || "null");
-    return {
-      name: localStorage.getItem("myhernes.profile.name") || "Subha",
-      theme: localStorage.getItem("myhernes.theme") === "light" ? "light" : "dark",
-      provider: typeof saved?.provider_id === "string" ? saved.provider_id : "",
-      model: typeof saved?.model === "string" ? saved.model : "",
-    };
-  } catch {
-    return { name: "Subha", theme: "dark", provider: "", model: "" };
-  }
-}
-
-const selectClass = "h-10 w-full rounded-lg border border-border bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 sm:w-52";
-
-function SettingsRow({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+function SettingsRow({ title, description, id, children }: { title: string; description: string; id?: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-4 py-5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
-      <div className="min-w-0"><p className="text-sm font-medium">{title}</p><p className="mt-1 text-sm leading-6 text-muted-foreground">{description}</p></div>
+      <div className="min-w-0">
+        {id ? <label htmlFor={id} className="text-sm font-medium">{title}</label> : <p className="text-sm font-medium">{title}</p>}
+        <p className="mt-1 text-sm leading-6 text-muted-foreground">{description}</p>
+      </div>
       <div className="shrink-0">{children}</div>
     </div>
   );
@@ -67,7 +59,7 @@ function AgentSettings() {
       {!loading && !error && agents.length === 0 && <p className="text-sm text-muted-foreground">No agents are configured yet.</p>}
       {!error && agents.map(agent => (
         <div key={agent.id} className="flex gap-3 py-4 first:pt-0 last:pb-0">
-          <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-background"><Bot className="size-5 text-muted-foreground" /></span>
+          <AgentAvatar agent={agent} className="size-10" />
           <div className="min-w-0"><h4 className="text-sm font-medium">{agent.name}</h4><p className="mt-1 text-sm text-muted-foreground">{agent.description || agent.title}</p><p className="mt-2 break-words text-xs text-muted-foreground">{agent.provider} · {agent.model}</p></div>
         </div>
       ))}
@@ -75,105 +67,180 @@ function AgentSettings() {
   );
 }
 
-function SettingsForm() {
-  const [section, setSection] = useState<SectionId>("general");
+function ProviderSettings({ catalog, loading, error, onRefresh }: {
+  catalog: ProvidersResponse | null;
+  loading: boolean;
+  error: string;
+  onRefresh: () => void;
+}) {
+  return (
+    <SettingsGroup title="Provider connections">
+      <div className="flex items-center justify-between gap-3 pb-4">
+        <p className="text-sm text-muted-foreground">Available providers in this workspace.</p>
+        <Button type="button" variant="outline" size="sm" onClick={onRefresh} disabled={loading}>
+          <RefreshCw className={loading ? "animate-spin" : undefined} /> Refresh
+        </Button>
+      </div>
+      {loading && <p role="status" className="pt-3 text-sm text-muted-foreground">Checking providers…</p>}
+      {error && <p role="alert" className="pt-3 text-sm text-destructive">{error}</p>}
+      {!loading && !error && catalog?.providers.map(provider => (
+        <div key={provider.provider_id} className="flex items-center gap-4 py-3 last:pb-0">
+          <ProviderLogo id={provider.provider_id} />
+          <p className="min-w-0 flex-1 text-sm font-medium">{provider.name}</p>
+          <p className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+            <span aria-hidden="true" className={`size-1.5 rounded-full ${provider.error ? "bg-amber-500" : provider.configured ? "bg-emerald-500" : "bg-muted-foreground/40"}`} />
+            {provider.error ? "Models unavailable" : provider.configured ? "Configured" : "Not configured"}
+          </p>
+        </div>
+      ))}
+    </SettingsGroup>
+  );
+}
+
+function SettingsForm({ initialSection }: { initialSection: SectionId }) {
+  const fieldId = useId();
+  const [section, setSection] = useState<SectionId>(initialSection);
   const [query, setQuery] = useState("");
-  const [preferences, setPreferences] = useState(readPreferences);
-  const [modelChanged, setModelChanged] = useState(false);
+  const [saved, setSaved] = useState(readPreferences);
+  const [preferences, setPreferences] = useState(saved);
   const [catalog, setCatalog] = useState<ProvidersResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [catalogError, setCatalogError] = useState("");
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const filtered = sections.filter(item => `${item.label} ${item.keywords}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const active = filtered.find(item => item.id === section) ?? filtered[0];
+  const modelChanged = !sameModel(preferences.model, saved.model);
+  const needsCatalog = active?.id === "models" || Boolean(preferences.model && modelChanged);
+
   useEffect(() => {
+    if (!needsCatalog) return;
     const controller = new AbortController();
     fetchProviders(controller.signal, revision > 0).then(setCatalog).catch(reason => {
       if (!controller.signal.aborted) setCatalogError(reason instanceof Error ? reason.message : "Could not load providers.");
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [revision]);
+  }, [needsCatalog, revision]);
 
-  const filtered = sections.filter(item => `${item.label} ${item.keywords}`.toLowerCase().includes(query.trim().toLowerCase()));
-  const active = filtered.find(item => item.id === section) ?? filtered[0];
-  const provider = catalog?.providers.find(item => item.provider_id === preferences.provider);
-  const validModel = !preferences.provider || Boolean(provider?.configured && provider.models.some(item => item.id === preferences.model));
-  const editable = active && ["general", "profile", "models"].includes(active.id);
+  const dirty = modelChanged || preferences.name.trim() !== saved.name || preferences.theme !== saved.theme || preferences.shortcut !== saved.shortcut;
+  const editable = active && active.id !== "agents";
 
   function update(changes: Partial<Preferences>) {
     setPreferences(current => ({ ...current, ...changes }));
     setNotice(""); setError("");
   }
+  function refreshProviders() {
+    setLoading(true);
+    setCatalogError("");
+    setRevision(value => value + 1);
+  }
+  function changeSection(next: SectionId) {
+    setQuery("");
+    setSection(next);
+    setError("");
+    setNotice("");
+  }
   function save(event: FormEvent) {
-    event.preventDefault(); setError(""); setNotice("");
-    if (!preferences.name.trim()) { setError("Enter a display name in Profile."); return; }
-    if (modelChanged && (!validModel || loading)) { setError("Choose an available model or use the server default."); return; }
-    try {
-      localStorage.setItem("myhernes.profile.name", preferences.name.trim());
-      localStorage.setItem("myhernes.theme", preferences.theme);
-      if (modelChanged) {
-        if (preferences.provider) localStorage.setItem("myhernes.default-model", JSON.stringify({ provider_id: preferences.provider, model: preferences.model }));
-        else localStorage.removeItem("myhernes.default-model");
+    event.preventDefault();
+    if (!dirty) return;
+    setError(""); setNotice("");
+    if (modelChanged && preferences.model) {
+      const provider = catalog?.providers.find(item => item.provider_id === preferences.model?.provider_id);
+      if (loading || !provider?.configured || !provider.models.some(item => item.id === preferences.model?.model)) {
+        setError("Choose an available model or use the server default.");
+        return;
       }
-      document.documentElement.classList.toggle("dark", preferences.theme === "dark");
-      window.dispatchEvent(new Event("myhernes:appearance"));
-      window.dispatchEvent(new Event("myhernes:profile"));
-      setPreferences(current => ({ ...current, name: current.name.trim() }));
-      setModelChanged(false); setNotice("Preferences saved.");
-    } catch { setError("Preferences could not be saved. Check browser storage permissions."); }
+    }
+    const next = { ...preferences, name: preferences.name.trim() };
+    try {
+      savePreferences(saved, next);
+      setSaved(next);
+      setPreferences(next);
+      setNotice("Preferences saved.");
+    } catch {
+      setSaved(readPreferences());
+      setError("Some preferences could not be saved. Check browser storage permissions.");
+    }
   }
 
   return (
     <form onSubmit={save} className="flex h-full min-h-0 w-full flex-col sm:flex-row">
-      <aside className="flex shrink-0 flex-col border-b border-border bg-muted/20 px-3 pt-5 pb-3 sm:w-60 sm:border-r sm:border-b-0 sm:pt-7 sm:pb-5">
-        <h2 className="px-3 text-sm font-semibold">Settings</h2>
-        <div className="relative mt-5 mb-3"><Search aria-hidden="true" className="absolute top-2.5 left-3 size-4 text-muted-foreground" /><Input aria-label="Search settings" placeholder="Search settings…" value={query} onChange={event => setQuery(event.target.value)} className="rounded-lg bg-background/40 pl-9 text-xs md:text-xs" /></div>
+      <aside className="flex shrink-0 flex-col border-b border-border bg-muted/20 px-3 pt-5 pb-3 sm:w-56 sm:border-r sm:border-b-0 sm:pt-7 sm:pb-5">
+        <h2 className="px-3 text-base font-semibold">Settings</h2>
+        <div className="relative mt-4 mb-3">
+          <Search aria-hidden="true" className="absolute top-2.5 left-3 size-4 text-muted-foreground" />
+          <Input aria-label="Search settings" placeholder="Search settings…" value={query}
+            onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
+            className="rounded-lg bg-background/40 pl-9 text-xs md:text-xs" />
+        </div>
         <nav aria-label="Settings sections" className="flex gap-1 overflow-x-auto sm:min-h-0 sm:flex-1 sm:flex-col sm:overflow-y-auto">
           {filtered.map(({ id, label, icon: Icon }) => (
-            <button key={id} type="button" aria-current={active?.id === id ? "page" : undefined} onClick={() => { setSection(id); setError(""); setNotice(""); }}
-              className={`flex shrink-0 items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors ${active?.id === id ? "bg-accent font-medium text-accent-foreground" : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"} ${id === "profile" ? "sm:mt-5" : ""}`}>
+            <button key={id} type="button" aria-current={active?.id === id ? "page" : undefined} onClick={() => changeSection(id)}
+              className={`flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm transition-colors ${active?.id === id ? "bg-accent font-medium text-accent-foreground" : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"}`}>
               <Icon aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.7} />{label}
             </button>
           ))}
         </nav>
-        <div className="mt-6 hidden items-center gap-2 px-3 text-xs text-muted-foreground sm:flex"><Bot className="size-4" /><span>MyHernes <span className="text-muted-foreground/60">/ Personal workspace</span></span></div>
       </aside>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-7 pb-8 sm:px-10 sm:pt-10">
+        <div className={`min-h-0 flex-1 overflow-y-auto px-5 pt-7 pb-8 sm:px-10 sm:pt-10 ${active?.id === "models" ? "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden" : ""}`}>
           {active ? <>
             <h1 className="pr-8 text-2xl font-semibold tracking-tight sm:text-3xl">{active.label}</h1>
-            <p className="mt-2 mb-8 text-sm leading-6 text-muted-foreground">{({ general: "Make this workspace feel like yours.", profile: "Your personal details in this workspace.", models: "Set the starting point for new conversations.", agents: "The assistants available in your workspace.", plugins: "Connect your workspace to your tools.", skills: "Reusable instructions for your assistants." })[active.id]}</p>
+            <p className="mt-2 mb-7 text-sm leading-6 text-muted-foreground">{active.description}</p>
             <div className="space-y-7">
               {active.id === "general" && <>
-                <SettingsGroup title="Appearance"><SettingsRow title="Theme" description="Choose light or dark colors for your workspace."><select aria-label="Theme" value={preferences.theme} onChange={event => update({ theme: event.target.value })} className={selectClass}><option value="dark">Dark</option><option value="light">Light</option></select></SettingsRow></SettingsGroup>
+                <SettingsGroup title="Appearance">
+                  <SettingsRow id={`${fieldId}-theme`} title="Theme" description="Choose a theme or follow your device settings.">
+                    <NativeSelect id={`${fieldId}-theme`} value={preferences.theme} onChange={event => update({ theme: event.target.value as ThemePreference })} className="w-full sm:w-52">
+                      <NativeSelectOption value="dark">Dark</NativeSelectOption>
+                      <NativeSelectOption value="light">Light</NativeSelectOption>
+                      <NativeSelectOption value="system">System</NativeSelectOption>
+                    </NativeSelect>
+                  </SettingsRow>
+                </SettingsGroup>
                 <SettingsGroup title="Conversations">
-                  <SettingsRow title="Send shortcut" description="Send a message, or start a new line with Shift + Enter."><span className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-sm text-muted-foreground"><kbd className="font-sans">Enter</kbd> to send</span></SettingsRow>
-                  <SettingsRow title="Default model" description="Choose a provider and model for new conversations."><Button type="button" variant="outline" onClick={() => setSection("models")}>Manage models</Button></SettingsRow>
+                  <SettingsRow id={`${fieldId}-shortcut`} title="Send shortcut" description={preferences.shortcut === "enter" ? "Use Shift + Enter to insert a new line." : "Use Enter to insert a new line."}>
+                    <NativeSelect id={`${fieldId}-shortcut`} value={preferences.shortcut} onChange={event => update({ shortcut: event.target.value as SendShortcut })} className="w-full sm:w-52">
+                      <NativeSelectOption value="enter">Enter</NativeSelectOption>
+                      <NativeSelectOption value="mod-enter">Ctrl / ⌘ + Enter</NativeSelectOption>
+                    </NativeSelect>
+                  </SettingsRow>
+                  <SettingsRow title="Default model" description="Choose a provider and model for new conversations."><Button type="button" variant="outline" onClick={() => changeSection("models")}>Manage models</Button></SettingsRow>
                 </SettingsGroup>
               </>}
-              {active.id === "profile" && <SettingsGroup title="Personal details"><SettingsRow title="Display name" description="Your name in this workspace."><Input aria-label="Display name" autoComplete="nickname" maxLength={80} value={preferences.name} onChange={event => update({ name: event.target.value })} className="w-full rounded-lg sm:w-52" /></SettingsRow><p className="pt-4 text-xs leading-5 text-muted-foreground">Your profile is saved locally in this browser.</p></SettingsGroup>}
+              {active.id === "profile" && <SettingsGroup title="Personal details">
+                <SettingsRow id={`${fieldId}-name`} title="Display name" description="Shown in your new-chat greeting.">
+                  <Input id={`${fieldId}-name`} placeholder="Your name" autoComplete="nickname" maxLength={80} value={preferences.name}
+                    onChange={event => update({ name: event.target.value })} className="w-full rounded-lg sm:w-52" />
+                </SettingsRow>
+              </SettingsGroup>}
               {active.id === "models" && <>
                 <SettingsGroup title="Default model">
                   <SettingsRow title="Model & provider" description="Existing conversations keep their selected model.">
                     <div className="w-full rounded-lg border border-border bg-background px-1 sm:w-52">
-                      <ModelPicker catalog={catalog} selection={preferences.provider ? { provider_id: preferences.provider, model: preferences.model } : null}
-                        triggerLabel={preferences.provider ? undefined : "Server default"} loading={loading} error={catalogError}
-                        onSelect={next => { update({ provider: next.provider_id, model: next.model }); setModelChanged(true); }}
-                        onRefresh={() => { setLoading(true); setCatalogError(""); setRevision(value => value + 1); }} />
+                      <ModelPicker catalog={catalog} selection={preferences.model}
+                        triggerLabel={preferences.model ? undefined : "Server default"} loading={loading} error={catalogError}
+                        onSelect={next => update({ model: next })} onRefresh={refreshProviders} />
                     </div>
                   </SettingsRow>
-                  <div className="flex items-center justify-between gap-4 pt-4"><p className="text-xs leading-5 text-muted-foreground">Provider credentials are managed on the server.</p>{preferences.provider && <Button type="button" variant="ghost" size="sm" onClick={() => { update({ provider: "", model: "" }); setModelChanged(true); }}>Use server default</Button>}</div>
+                  {preferences.model && <div className="flex justify-end pt-3"><Button type="button" variant="ghost" size="sm" onClick={() => update({ model: null })}>Use server default</Button></div>}
                 </SettingsGroup>
-                {catalogError && <p role="alert" className="text-sm text-destructive">{catalogError}</p>}
+                <SettingsGroup title="Connect an account">
+                  <AccountConnections onChange={() => { refreshProviders(); window.dispatchEvent(new Event("myhernes:providers-changed")); }} />
+                </SettingsGroup>
+                <ProviderSettings catalog={catalog} loading={loading} error={catalogError} onRefresh={refreshProviders} />
               </>}
               {active.id === "agents" && <AgentSettings />}
-              {(active.id === "plugins" || active.id === "skills") && <section className="flex min-h-56 flex-col items-center justify-center rounded-xl border border-dashed border-border px-6 text-center"><active.icon className="size-7 text-muted-foreground/60" strokeWidth={1.5} /><h3 className="mt-4 text-sm font-medium">{active.id === "plugins" ? "No plugins connected" : "No skills added"}</h3><p className="mt-2 max-w-xs text-sm leading-6 text-muted-foreground">{active.id === "plugins" ? "Plugin configuration is not available yet." : "Skill configuration is not available yet."}</p></section>}
             </div>
           </> : <div className="flex h-full flex-col items-center justify-center text-center"><Search className="size-6 text-muted-foreground" /><h1 className="mt-4 text-lg font-medium">No matching settings</h1><p className="mt-2 text-sm text-muted-foreground">Try a different search.</p><Button type="button" variant="ghost" className="mt-4" onClick={() => setQuery("")}>Clear search</Button></div>}
         </div>
         <footer className="flex min-h-19 shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-4 sm:px-10">
           <div className="min-w-0 flex-1">{error ? <p role="alert" className="text-xs text-destructive">{error}</p> : notice ? <p role="status" className="text-xs">{notice}</p> : <p className="flex items-center gap-2 text-xs text-muted-foreground"><Monitor className="size-3.5 shrink-0" />Preferences apply to this browser.</p>}</div>
-          {editable && <div className="flex items-center gap-2"><Button type="button" variant="ghost" size="sm" aria-label="Restore defaults" onClick={() => { setPreferences({ name: "Subha", theme: "dark", provider: "", model: "" }); setModelChanged(true); setError(""); setNotice("Defaults restored. Save to apply."); }}>Reset</Button><Button type="submit" size="sm">Save changes</Button></div>}
+          {(editable || dirty) && <div className="flex items-center gap-2">
+            <Button type="button" variant="ghost" size="sm" onClick={() => update(defaultPreferences)}>Restore defaults</Button>
+            <Button type="submit" size="sm" disabled={!dirty}>Save changes</Button>
+          </div>}
         </footer>
       </div>
     </form>
@@ -182,15 +249,19 @@ function SettingsForm() {
 
 const subscribeReady = () => () => {};
 
-export function SettingsPanel() {
+export function SettingsPanel({ initialSection = "general" }: { initialSection?: SectionId }) {
   const ready = useSyncExternalStore(subscribeReady, () => true, () => false);
-  return ready ? <SettingsForm /> : <div role="status" className="p-8 text-sm text-muted-foreground">Loading settings…</div>;
+  return ready ? <SettingsForm initialSection={initialSection} /> : <div role="status" className="p-8 text-sm text-muted-foreground">Loading settings…</div>;
 }
 
-export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+export function SettingsDialog({ open, onOpenChange, returnFocus }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  returnFocus: RefObject<HTMLElement | null>;
+}) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[min(780px,calc(100dvh-3rem))] w-[calc(100%-1.5rem)] max-w-6xl gap-0 overflow-hidden rounded-2xl p-0 shadow-2xl sm:w-[calc(100%-5rem)] sm:max-w-6xl [&>[data-slot=dialog-close]]:z-10">
+      <DialogContent finalFocus={returnFocus} className="flex h-[min(720px,calc(100dvh-1.5rem))] w-[calc(100%-1.5rem)] max-w-4xl gap-0 overflow-hidden rounded-2xl p-0 shadow-2xl sm:h-[min(720px,calc(100dvh-3rem))] sm:w-[calc(100%-5rem)] sm:max-w-4xl [&>[data-slot=dialog-close]]:z-10">
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <DialogDescription className="sr-only">Manage your workspace, appearance, agents, profile, and default models.</DialogDescription>
         <SettingsPanel />

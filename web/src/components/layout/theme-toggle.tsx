@@ -1,28 +1,18 @@
 "use client";
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect } from "react";
 import { Moon, Sun } from "lucide-react";
+import { setThemePreference, useDarkTheme } from "@/components/settings/preferences";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
-function subscribeThemeChanges(callback: () => void) {
-  window.addEventListener("storage", callback);
-  window.addEventListener("myhernes:appearance", callback);
-  return () => {
-    window.removeEventListener("storage", callback);
-    window.removeEventListener("myhernes:appearance", callback);
-  };
-}
-
 export function ThemeToggle() {
-  const dark = useSyncExternalStore(subscribeThemeChanges,
-    () => window.localStorage.getItem("myhernes.theme") !== "light", () => true);
+  const dark = useDarkTheme();
   const label = dark ? "Switch to light theme" : "Switch to dark theme";
 
   useEffect(() => { document.documentElement.classList.toggle("dark", dark); }, [dark]);
 
   function toggleTheme() {
-    window.localStorage.setItem("myhernes.theme", dark ? "light" : "dark");
-    window.dispatchEvent(new Event("myhernes:appearance"));
+    setThemePreference(dark ? "light" : "dark");
   }
 
   return (

@@ -6,32 +6,40 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } fro
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { Input } from "@/components/ui/input";
 import { ACCEPTED_FILES, type AttachmentFile } from "@/lib/user-content";
+import { useSendShortcut } from "@/components/settings/preferences";
 
 type ConversationComposerProps = {
   value: string;
+  recipient?: string;
   onChange: (value: string) => void;
   onSend: () => void;
   disabled?: boolean;
+  sendDisabled?: boolean;
   isSending?: boolean;
   modelSelector?: ReactNode;
   files: AttachmentFile[];
   onFilesChange: (files: AttachmentFile[]) => void;
 };
 export default function ConversationComposer({
-  value, onChange, onSend, disabled = false, isSending = false, modelSelector, files, onFilesChange,
+  value, recipient = "MyHernes", onChange, onSend, disabled = false, sendDisabled = false, isSending = false,
+  modelSelector, files, onFilesChange,
 }: ConversationComposerProps) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isDisabled = disabled || isSending;
+  const sendOnEnter = useSendShortcut() === "enter";
+  const canSend = !isDisabled && !sendDisabled && Boolean(value.trim() || files.length);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if ((value.trim() || files.length) && !isDisabled) onSend();
+    if (canSend) onSend();
   };
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    const hasModifier = event.ctrlKey || event.metaKey;
+    if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.nativeEvent.isComposing
+      && (sendOnEnter ? !hasModifier : hasModifier)) {
       event.preventDefault();
-      if ((value.trim() || files.length) && !isDisabled) onSend();
+      if (canSend) onSend();
     }
   };
   function onAttach(event: ChangeEvent<HTMLInputElement>) {
@@ -122,17 +130,19 @@ export default function ConversationComposer({
               className="flex size-9 shrink-0 items-center justify-center rounded-xl hover:opacity-80 disabled:opacity-40"
               aria-label="Send message"
               type="submit"
-              disabled={isDisabled || (!value.trim() && !files.length)}
+              disabled={!canSend}
             >
               {isSending ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
             </InputGroupButton>
           </InputGroupAddon>
         </InputGroup>
 
-        <label htmlFor="chat-message" className="sr-only">Message MyHernes</label>
+        <label htmlFor="chat-message" className="sr-only">Message {recipient}</label>
 
       </form>
-      <p className="mt-2 text-center text-[11px] text-muted-foreground">Enter to send · Shift + Enter for a new line</p>
+      <p className="mt-2 text-center text-[11px] text-muted-foreground">
+        {sendOnEnter ? "Enter to send · Shift + Enter for a new line" : "Ctrl / ⌘ + Enter to send · Enter for a new line"}
+      </p>
     </div>
   );
 }

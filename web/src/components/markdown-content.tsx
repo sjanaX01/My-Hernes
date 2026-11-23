@@ -14,8 +14,8 @@ const PROSE_CLASS =
  */
 export function StreamingMarkdown({ content }: { content: string }) {
   return (
-    <div className={PROSE_CLASS}>
-      <Streamdown content={content} remarkPlugins={[remarkGfm]} />
+    <div className={PROSE_CLASS + " motion-reduce:[&_.stream-char]:animate-none! motion-reduce:[&_.stream-char]:opacity-100!"}>
+      <Streamdown content={content} granularity="word" smoothing="realtime" remarkPlugins={[remarkGfm]} />
     </div>
   );
 }

@@ -3,17 +3,16 @@
 import { Suspense, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bot, ChevronRight, House, Plug, Settings2, Sparkles, Wrench } from "lucide-react";
+import { Bot, Settings2, Sparkles } from "lucide-react";
 import { ConversationHeaderActions } from "@/components/conversation/conversation-header-actions";
+import { ConversationWorkspace } from "@/components/conversation/conversation-workspace";
 import { SettingsDialogProvider, useOpenSettings } from "@/components/settings/settings-provider";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
+import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 const navigation = [
   { href: "/", label: "Conversations", icon: Bot },
-  { href: "/home", label: "Home", icon: House },
-  { href: "/plugins", label: "Plugins", icon: Plug },
-  { href: "/skills", label: "Skills", icon: Wrench },
   { href: "/models", label: "Models", icon: Sparkles },
 ];
 
@@ -22,7 +21,7 @@ function WorkspaceNavigation() {
   const openSettings = useOpenSettings();
 
   return (
-    <aside aria-label="Workspace navigation" className="flex w-12 shrink-0 flex-col items-center gap-4 py-2 sm:w-16">
+    <aside aria-label="Workspace navigation" className="flex w-12 shrink-0 flex-col items-center gap-4 py-2 sm:w-13">
       <Link href="/" aria-label="MyHernes" className="flex size-8 items-center justify-center rounded-xl bg-foreground text-background">
         <Bot className="size-5" />
       </Link>
@@ -51,23 +50,37 @@ function WorkspaceNavigation() {
   );
 }
 
-function WorkspaceHeader() {
-  const pathname = usePathname();
-  const title = navigation.find(item => item.href === pathname)?.label ?? (pathname === "/account" ? "Settings" : "Workspace");
-
+function WorkspaceHeader({ isConversation }: { isConversation: boolean }) {
   return (
-    <header className="flex h-10 shrink-0 w-full justify-between">
-      <div className=" flex items-center gap-2 px-2 sm:gap-3 sm:px-4">
-        <Link href="/" className="flex min-w-0 items-center gap-2 text-sm font-semibold">
+    <header className="flex min-h-12 w-full shrink-0 items-center justify-between gap-1">
+      <div className="flex min-w-0 items-center gap-2 px-1 sm:gap-3 sm:px-4">
+        {isConversation && <SidebarTrigger className="shrink-0 text-muted-foreground" />}
+        <Link href="/" className={`min-w-0 items-center gap-2 text-sm font-semibold ${isConversation ? "hidden md:flex" : "flex"}`}>
           <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-emerald-500" />
           <span className="truncate">MyHernes</span>
         </Link>
-        <ChevronRight aria-hidden="true" className="hidden size-3.5 text-muted-foreground/60 sm:block" />
-        <span className="hidden truncate text-sm text-muted-foreground sm:block">{title}</span>
       </div>
-      {pathname === "/" && <ConversationHeaderActions />}
+      {isConversation && <ConversationHeaderActions />}
     </header>
   );
+}
+
+function WorkspaceContent({ children }: { children: ReactNode }) {
+  const isConversation = usePathname() === "/";
+  const content = (
+    <>
+      <WorkspaceHeader isConversation={isConversation} />
+      <div data-slot="page-content" className="relative isolate min-h-0 flex-1 overflow-y-auto rounded-2xl border border-border bg-background">
+        {children}
+      </div>
+    </>
+  );
+
+  return isConversation ? (
+    <SidebarProvider className="min-h-0 flex-1 flex-col">
+      <ConversationWorkspace>{content}</ConversationWorkspace>
+    </SidebarProvider>
+  ) : content;
 }
 
 export function WorkspaceShell({ children }: { children: ReactNode }) {
@@ -75,16 +88,13 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     <TooltipProvider>
       <SettingsDialogProvider>
         <div className="flex h-svh min-h-0 overflow-hidden bg-sidebar">
-          <Suspense fallback={<aside aria-label="Loading navigation" className="w-12 shrink-0 sm:w-16" />}>
+          <Suspense fallback={<aside aria-label="Loading navigation" className="w-10 shrink-0 sm:w-16" />}>
             <WorkspaceNavigation />
           </Suspense>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col pr-1 pb-1 sm:pr-2 sm:pb-2">
             <Suspense fallback={<header className="h-12 shrink-0" />}>
-              <WorkspaceHeader />
+              <WorkspaceContent>{children}</WorkspaceContent>
             </Suspense>
-            <div data-slot="page-content" className="relative isolate min-h-0 flex-1 overflow-y-auto rounded-2xl border border-border bg-background">
-              {children}
-            </div>
           </div>
         </div>
       </SettingsDialogProvider>

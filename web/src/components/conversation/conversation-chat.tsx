@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, ChevronRight, LoaderCircle, RotateCcw } from "lucide-react";
 import {
-  fetchProviders, fetchSession, saveSessionModel, streamCompletion,
+  fetchProviders, fetchSession, saveSessionModel, streamCompletion, InterruptedTurnError,
   type ChatMessage, type ModelSelection, type ProvidersResponse,
 } from "@/lib/api";
 import { applyChatEvent } from "@/lib/chat-state";
@@ -12,16 +12,15 @@ import ConversationComposer from "@/components/conversation/conversation-compose
 import ModelPicker from "@/components/models/model-picker";
 import { Button } from "@/components/ui/button";
 import { prepareUserContent, type AttachmentFile } from "@/lib/user-content";
+import { AgentAvatar } from "@/components/agents/agent-avatar";
+import { useConversationAgents } from "@/components/conversation/conversation-workspace";
+import { readModelPreference, useDefaultModelPreference, useProfileName } from "@/components/settings/preferences";
 
 
-function getDefaultModelSelection(catalog: ProvidersResponse | null): ModelSelection | null {
-  if (typeof window !== "undefined") {
-    try {
-      const saved = JSON.parse(localStorage.getItem("myhernes.default-model") || "null");
-      const available = catalog?.providers.find(item => item.provider_id === saved?.provider_id && item.configured);
-      if (available?.models.some(item => item.id === saved?.model)) return { provider_id: available.provider_id, model: saved.model };
-    } catch { /* Fall back to server defaults when storage is unavailable. */ }
-  }
+function getDefaultModelSelection(catalog: ProvidersResponse | null, preference: string): ModelSelection | null {
+  const saved = readModelPreference(preference);
+  const available = catalog?.providers.find(item => item.provider_id === saved?.provider_id && item.configured);
+  if (saved && available?.models.some(item => item.id === saved.model)) return saved;
   const configured = catalog?.providers.filter(provider => provider.configured && provider.models.length);
   const provider = configured?.find(provider => provider.provider_id === catalog?.default_provider_id) ?? configured?.[0];
   if (!provider) return null;
@@ -35,9 +34,14 @@ function notifyConversationsChanged() {
   window.dispatchEvent(new Event("myhernes:sessions-changed"));
 }
 
-export default function ConversationChat({ activeSessionId = null }: { activeSessionId?: string | null }) {
+export default function ConversationChat({ activeSessionId = null, draftAgentId = null }: {
+  activeSessionId?: string | null; draftAgentId?: string | null;
+}) {
+  const { agents, loading: agentsLoading, error: agentsError } = useConversationAgents();
+  const defaultModelPreference = useDefaultModelPreference();
+  const profileName = useProfileName();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [title, setTitle] = useState("New chat");
+  const [sessionAgentId, setSessionAgentId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [files, setFiles] = useState<AttachmentFile[]>([]);
   const [catalog, setCatalog] = useState<ProvidersResponse | null>(null);
@@ -58,6 +62,17 @@ export default function ConversationChat({ activeSessionId = null }: { activeSes
   const modelAbort = useRef<AbortController | null>(null);
   const requestVersion = useRef(0);
   const busy = useRef(false);
+  const pendingTurn = useRef<{ signature: string; id: string } | null>(null);
+
+  useEffect(() => {
+    const refresh = () => {
+      setCatalogLoading(true);
+      setCatalogError("");
+      setCatalogRevision(value => value + 1);
+    };
+    window.addEventListener("myhernes:providers-changed", refresh);
+    return () => window.removeEventListener("myhernes:providers-changed", refresh);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -80,6 +95,7 @@ export default function ConversationChat({ activeSessionId = null }: { activeSes
     modelAbort.current?.abort();
     requestVersion.current += 1;
     sessionId.current = activeSessionId;
+    pendingTurn.current = null;
     busy.current = false;
     setIsSending(false);
     setSavingModel(false);
@@ -90,20 +106,20 @@ export default function ConversationChat({ activeSessionId = null }: { activeSes
     setSelection(null);
     setError("");
     setHistoryFailed(false);
-    setTitle("New chat");
+    setSessionAgentId(null);
     setHistoryLoading(Boolean(activeSessionId));
     if (activeSessionId) {
       fetchSession(activeSessionId, controller.signal).then(history => {
         if (controller.signal.aborted) return;
         setMessages(history.messages);
         setSelection({ provider_id: history.provider_id, model: history.model });
-        setTitle(history.name || "Untitled conversation");
+        setSessionAgentId(history.agent_id ?? null);
       }).catch(error => {
         if (!controller.signal.aborted) { setError(getChatErrorMessage(error)); setHistoryFailed(true); }
       }).finally(() => { if (!controller.signal.aborted) setHistoryLoading(false); });
     }
     return () => controller.abort();
-  }, [activeSessionId, historyRevision]);
+  }, [activeSessionId, draftAgentId, historyRevision]);
 
   useEffect(() => () => {
     requestVersion.current += 1;
@@ -111,10 +127,21 @@ export default function ConversationChat({ activeSessionId = null }: { activeSes
     modelAbort.current?.abort();
   }, []);
 
-  const current = selection ?? getDefaultModelSelection(catalog);
+  const agentId = activeSessionId ? sessionAgentId : draftAgentId;
+  const agent = agents.find(item => item.id === agentId);
+  const agentUnavailable = Boolean(agentId && !agent);
+  const current = selection ?? (agent
+    ? { provider_id: agent.provider, model: agent.model }
+    : getDefaultModelSelection(catalog, defaultModelPreference));
   const provider = catalog?.providers.find(provider => provider.provider_id === current?.provider_id);
   const model = provider?.models.find(model => model.id === current?.model);
-  const canSend = Boolean(provider?.configured && model && !catalogLoading && !catalogError && !historyFailed);
+  const savedAgentModel = agent && current?.provider_id === agent.provider && current.model === agent.model;
+  const canSend = Boolean(provider?.configured && (model || savedAgentModel) && !catalogLoading && !catalogError && !historyFailed && !agentUnavailable);
+  const availabilityError = agentUnavailable && !agentsLoading
+    ? agentsError || "This bot could not be found. Start a new chat or choose another bot."
+    : !catalogLoading && !catalogError && !historyLoading && !historyFailed && !canSend && !agentUnavailable
+      ? "Choose a model from a connected provider to send messages."
+      : "";
 
   const selectModel = async (next: ModelSelection) => {
     if (busy.current || savingModel || historyLoading || historyFailed) return false;
@@ -144,7 +171,9 @@ export default function ConversationChat({ activeSessionId = null }: { activeSes
     const version = requestVersion.current;
     const controller = new AbortController();
     abort.current = controller;
-    const id = crypto.randomUUID();
+    const signature = JSON.stringify([text, files.map(item => item.id), current.provider_id, current.model, agentId]);
+    const id = pendingTurn.current?.signature === signature ? pendingTurn.current.id : crypto.randomUUID();
+    pendingTurn.current = { signature, id };
     const before = messages;
     setIsSending(true);
     setError("");
@@ -158,11 +187,12 @@ export default function ConversationChat({ activeSessionId = null }: { activeSes
       setDraft("");
       setFiles([]);
       await streamCompletion({
-        id, content, session_id: sessionId.current, provider_id: current.provider_id, model_id: current.model,
+        id, content, session_id: sessionId.current, agent_id: agentId, provider_id: current.provider_id, model_id: current.model,
       }, event => {
         if (!stillHere()) return;
         if (event.type === "session") {
           sessionId.current = event.data.session_id;
+          setSessionAgentId(event.data.agent_id ?? agentId);
           setSelection({ provider_id: event.data.provider_id, model: event.data.model });
           if (!activeSessionId) {
             skipHistory.current = event.data.session_id;
@@ -177,22 +207,31 @@ export default function ConversationChat({ activeSessionId = null }: { activeSes
           setError("The agent reached its tool step limit.");
         } else if (event.type === "turn_complete") {
           completed = true;
+          pendingTurn.current = null;
         }
         setMessages(previous => applyChatEvent(previous, event));
       }, controller.signal);
       if (stillHere() && sessionId.current) {
         const history = await fetchSession(sessionId.current, controller.signal);
-        if (stillHere()) { setMessages(history.messages); setTitle(history.name || "Untitled conversation"); }
+        if (stillHere()) setMessages(history.messages);
       }
     } catch (error) {
       if (stillHere()) {
         setError(getChatErrorMessage(error));
+        if (error instanceof InterruptedTurnError) pendingTurn.current = null;
         if (!completed) { setDraft(text); setFiles(files); }
         // The Python turn is transactional; reconcile partial UI with saved history.
         if (sessionId.current) {
           try {
             const history = await fetchSession(sessionId.current, controller.signal);
-            if (stillHere()) { setMessages(history.messages); setTitle(history.name || "Untitled conversation"); }
+            if (stillHere()) {
+              setMessages(history.messages);
+              if (history.messages.some(message => message.id === id)) {
+                setDraft("");
+                setFiles([]);
+                pendingTurn.current = null;
+              }
+            }
           } catch {
             if (stillHere()) { setMessages(before); setHistoryFailed(true); }
           }
@@ -219,23 +258,28 @@ export default function ConversationChat({ activeSessionId = null }: { activeSes
           </div>
           : messages.length ?
             <div className="min-h-0 flex-1">
-              <ConversationMessages messages={messages} isSending={isSending} activeMessageId={activeMessageId} />
+              <ConversationMessages messages={messages} isSending={isSending} activeMessageId={activeMessageId} agent={agent} />
             </div>
             :
-            <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center px-4 py-10 sm:px-6">
-              <p className="mb-3 text-[11px] font-medium uppercase tracking-[0.18em] text-muted-foreground">A little room to think</p>
-              <h1 className="max-w-md text-3xl leading-tight font-medium tracking-tight sm:text-4xl">What are we<br />working on?</h1>
-              <p className="mt-4 max-w-sm text-sm leading-6 text-muted-foreground">An idea to explore, a problem to untangle,<br className="hidden sm:block" /> or something you want to make.</p>
-              <div className="mt-8 flex flex-wrap gap-2">
-                {["Explain a concept", "Help me write", "Think through an idea"].map(prompt =>
-                  <Button key={prompt} variant="outline" disabled={historyFailed}
-                    onClick={() => { setDraft(prompt + ": "); document.getElementById("chat-message")?.focus(); }}
-                    className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
-                  >
-                    {prompt}
-                    <ChevronRight className="size-3" />
-                  </Button>
-                )}
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center px-4 py-6 sm:px-6">
+                {agent && <AgentAvatar agent={agent} className="mb-4 size-12" />}
+                {profileName && !agent && <p className="mb-3 text-sm text-muted-foreground">Hi, {profileName}</p>}
+                <h1 className="max-w-md text-3xl leading-tight font-medium tracking-tight sm:text-4xl">
+                  {agent ? "Chat with " + agent.name : "What are we working on?"}
+                </h1>
+                {agent?.description && <p className="mt-3 max-w-md wrap-break-word text-sm leading-6 text-muted-foreground">{agent.description}</p>}
+                <div className="mt-6 flex flex-wrap gap-2">
+                  {["Explain a concept", "Help me write", "Think through an idea"].map(prompt =>
+                    <Button key={prompt} variant="outline" disabled={historyFailed}
+                      onClick={() => { setDraft(prompt + ": "); document.getElementById("chat-message")?.focus(); }}
+                      className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+                    >
+                      {prompt}
+                      <ChevronRight className="size-3" />
+                    </Button>
+                  )}
+                </div>
               </div>
             </div>}
         {error &&
@@ -257,13 +301,16 @@ export default function ConversationChat({ activeSessionId = null }: { activeSes
             }
           </div>
         }
+        {availabilityError && <p role="status" className="mx-auto w-full max-w-3xl px-4 pt-2 text-xs text-muted-foreground sm:px-6">{availabilityError}</p>}
         <ConversationComposer
           files={files}
           onFilesChange={setFiles}
           value={draft}
+          recipient={agent?.name}
           onChange={setDraft}
           onSend={() => void sendMessage()}
-          disabled={isSending || historyLoading || historyFailed || savingModel || !canSend}
+          disabled={historyLoading || historyFailed}
+          sendDisabled={savingModel || !canSend}
           isSending={isSending}
           modelSelector={<ModelPicker
             catalog={catalog} selection={current}

@@ -1,10 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useSearchParams } from "next/navigation";
-import ConversationChat from "@/components/conversation/conversation-chat";
+import { useState } from "react";
+import { ConversationView } from "@/components/conversation/conversation-view";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { Plus, X } from "lucide-react";
 
@@ -42,7 +40,6 @@ export default function ConversationTabs() {
     <Tabs className="relative flex h-full min-h-0 w-full flex-col overflow-hidden" value={activeTabId} onValueChange={setActiveTabId}>
       <header className="flex w-full h-16 shrink-0 items-center justify-between gap-3 border-b border-border/60 px-4 sm:px-6">
         <div className="flex min-w-0 items-center gap-3">
-          <SidebarTrigger className="-ml-1 shrink-0" />
           <div className="flex w-full items-center gap-2 px-2">
             <TabsList className="h-auto min-w-0 flex-1 justify-start gap-1 overflow-x-auto bg-transparent">
               {tabs.map((tab) => (
@@ -93,7 +90,7 @@ export default function ConversationTabs() {
 
       {tabs.map((tab) => (
         <TabsContent key={tab.id} value={tab.id} className="min-h-0 overflow-hidden">
-          <ConversationTab />
+          <ConversationView />
         </TabsContent>
       ))}
     </Tabs>
@@ -105,16 +102,3 @@ type ConversationTabState = {
   id: string;
   title: string;
 };
-
-
-function ConversationTab() {
-  const searchParams = useSearchParams();
-  const [revision, setRevision] = useState(0);
-  useEffect(() => {
-    const reset = () => setRevision(value => value + 1);
-    window.addEventListener("myhernes:new-chat", reset);
-    return () => window.removeEventListener("myhernes:new-chat", reset);
-  }, []);
-
-  return <ConversationChat key={revision} activeSessionId={searchParams.get("session_id")} />;
-}

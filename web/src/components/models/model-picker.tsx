@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Check, ChevronDown, LoaderCircle, RefreshCw, Search, Star } from "lucide-react";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
+import { ProviderLogo } from "@/components/models/provider-logo";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ModelSelection, ProvidersResponse } from "@/lib/api";
 
@@ -35,10 +36,6 @@ function subscribeFavorites(callback: () => void) {
     window.removeEventListener("storage", onStorage);
     window.removeEventListener(FAVORITES_EVENT, callback);
   };
-}
-
-function ProviderMark({ name }: { name: string }) {
-  return <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-md bg-foreground/5 text-[10px] font-semibold tracking-tight">{name.split(/\s+/).map(word => word[0]).slice(0, 2).join("").toUpperCase()}</span>;
 }
 
 export default function ModelPicker({ catalog, selection, disabled = false, loading, error, onSelect, onRefresh, triggerLabel }: {
@@ -101,16 +98,22 @@ export default function ModelPicker({ catalog, selection, disabled = false, load
     }}>
       <PopoverTrigger type="button" aria-label="Choose model" disabled={disabled || choosing}
         className="inline-flex h-8 max-w-full min-w-0 items-center gap-1.5 rounded-full px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50">
-        {choosing ? <LoaderCircle className="size-3.5 shrink-0 animate-spin" /> : selectedProvider ? <ProviderMark name={selectedProvider.name} /> : <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" />}
+        {choosing ? <LoaderCircle className="size-3.5 shrink-0 animate-spin" /> : selectedProvider ? <ProviderLogo id={selectedProvider.provider_id} /> : <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" />}
         <span className="min-w-0 truncate">{triggerLabel ?? selectedModel?.name ?? selection?.model ?? (loading ? "Loading models…" : "Choose model")}</span>
         <ChevronDown className="size-3 shrink-0" />
       </PopoverTrigger>
       <PopoverContent side="top" align="start" sideOffset={10} initialFocus={interaction => interaction === "touch" ? false : searchRef.current}
         aria-label="Model picker" className="grid h-[min(25rem,calc(100dvh-8rem))] w-105 max-w-[calc(100vw-1.5rem)] grid-cols-[3.25rem_minmax(0,1fr)] gap-0 overflow-hidden rounded-xl border border-border bg-popover p-0 shadow-xl ring-0">
-        <nav aria-label="Configured providers" className="flex min-h-0 flex-col items-center gap-1.5 overflow-y-auto border-r border-border/60 bg-muted/30 px-1.5 py-2">
+        <nav aria-label="Configured providers" className="flex min-h-0 flex-col items-center gap-1.5 overflow-y-auto scrollbar-none  [&::-webkit-scrollbar]:hidden border-r border-border/60 bg-muted/30 px-1.5 py-2">
           <Tooltip>
-            <TooltipTrigger type="button" aria-label="Starred models" aria-pressed={starredView} onClick={() => { setStarredView(true); setQuery(""); }}
-              className={`flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors ${starredView ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent"}`}><Star className={`size-4 ${starredView ? "fill-current" : ""}`} /></TooltipTrigger>
+            <TooltipTrigger
+              type="button"
+              aria-label="Starred models"
+              aria-pressed={starredView}
+              onClick={() => { setStarredView(true); setQuery(""); }}
+              className={`flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors ${starredView ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent"}`}>
+              <Star className={`size-4 ${starredView ? "fill-current" : ""}`} />
+            </TooltipTrigger>
             <TooltipContent side="left">Starred models</TooltipContent>
           </Tooltip>
           <div className="my-1 h-px w-5 shrink-0 bg-border" />
@@ -118,7 +121,7 @@ export default function ModelPicker({ catalog, selection, disabled = false, load
             <Tooltip key={item.provider_id}>
               <TooltipTrigger type="button" aria-label={item.name} aria-pressed={!starredView && provider?.provider_id === item.provider_id}
                 onClick={() => { setBrowsingProvider(item.provider_id); setStarredView(false); setQuery(""); }}
-                className={`flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors ${!starredView && provider?.provider_id === item.provider_id ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}><ProviderMark name={item.name} /></TooltipTrigger>
+                className={`flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors ${!starredView && provider?.provider_id === item.provider_id ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}><ProviderLogo id={item.provider_id} /></TooltipTrigger>
               <TooltipContent side="left">{item.name}</TooltipContent>
             </Tooltip>
           ))}
@@ -141,15 +144,33 @@ export default function ModelPicker({ catalog, selection, disabled = false, load
                 const key = modelKey(next);
                 const starred = favorites.has(key);
                 const selected = selection?.provider_id === next.provider_id && selection?.model === next.model;
-                return <li key={key} className={`group flex items-center rounded-lg pr-1 transition-colors hover:bg-accent/60 ${selected ? "bg-accent/60" : ""}`}>
-                  <button type="button" aria-pressed={selected} disabled={disabled || choosing} onClick={() => void choose(next)}
+                return <li
+                  key={key}
+                  className={`group flex items-center rounded-lg pr-1 transition-colors hover:bg-accent/60 ${selected ? "bg-accent/60" : ""}`}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={disabled || choosing}
+                    onClick={() => void choose(next)}
                     className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 text-left disabled:opacity-50">
-                    <span className="min-w-0 flex-1"><span className="block truncate text-xs font-medium" title={model.name}>{model.name}</span><span className="mt-0.5 block truncate text-[10px] text-muted-foreground" title={model.id}>{starredView ? `${model.provider.name} · ` : ""}{model.id}</span></span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-medium" title={model.name}>{model.name}</span>
+                      <span className="mt-0.5 block truncate text-[10px] text-muted-foreground" title={model.id}>
+                        {starredView ? `${model.provider.name} · ` : ""}
+                        {model.id}
+                      </span>
+                    </span>
                     {selected && <Check aria-hidden="true" className="size-3 shrink-0 text-emerald-500" />}
                     {Boolean(model.context_window) && <span className="shrink-0 text-[10px] text-muted-foreground" title={`${model.context_window?.toLocaleString()} token context`}>{new Intl.NumberFormat("en", { notation: "compact" }).format(model.context_window!)}</span>}
                   </button>
-                  <button type="button" aria-label={`${starred ? "Unstar" : "Star"} ${model.name}`} aria-pressed={starred} onClick={() => toggleFavorite(next)}
-                    className={`shrink-0 rounded-md p-1.5 transition-opacity hover:bg-muted focus-visible:opacity-100 ${starred ? "text-amber-400" : "text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"}`}><Star className={`size-3.5 ${starred ? "fill-current" : ""}`} /></button>
+                  <button
+                    type="button"
+                    aria-label={`${starred ? "Unstar" : "Star"} ${model.name}`}
+                    aria-pressed={starred} onClick={() => toggleFavorite(next)}
+                    className={`shrink-0 rounded-md p-1.5 transition-opacity hover:bg-muted focus-visible:opacity-100 ${starred ? "text-amber-400" : "text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"}`}>
+                    <Star className={`size-3.5 ${starred ? "fill-current" : ""}`} />
+                  </button>
                 </li>;
               })}
             </ul>}

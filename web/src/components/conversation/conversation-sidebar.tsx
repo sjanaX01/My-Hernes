@@ -1,27 +1,40 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ChevronDown, ChevronRight, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { Bot, ChevronDown, ChevronRight, MoreHorizontal, Pencil, Plus, RefreshCw, Search, SlidersHorizontal, Trash2 } from "lucide-react";
+import { AgentAvatar } from "@/components/agents/agent-avatar";
+import { useConversationAgents, useNewConversation } from "@/components/conversation/conversation-workspace";
 import { Sidebar, SidebarContent, SidebarMenu, SidebarMenuItem, SidebarMenuButton, useSidebar } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
-import { deleteSession, fetchAgents, fetchSessions, renameSession, type Agent, type SessionSummary } from "@/lib/api";
+import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel } from "@/components/ui/alert-dialog";
+import { deleteSession, fetchSessions, renameSession, type SessionSummary } from "@/lib/api";
+
+const PAGE_SIZE = 30;
 
 
-// TO Do Update this later
 function ConversationList() {
   const search = useSearchParams();
   const pathname = usePathname();
   const router = useRouter();
   const { setOpenMobile } = useSidebar();
-  const activeId = pathname === "/" ? search.get("session_id") : null;
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const activeId = pathname === "/" ? search?.get("session_id") : null;
+  const startChat = useNewConversation();
+  const { agents, editAgent } = useConversationAgents();
+  const pendingAddBot = useRef(false);
   const [query, setQuery] = useState("");
+  const [showFilters, setShowFilters] = useState(false);
+  const [agentFilter, setAgentFilter] = useState("");
+  const [sort, setSort] = useState<"recent" | "oldest" | "name">("recent");
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
+  const requestRef = useRef<AbortController | null>(null);
+  const moreRequestRef = useRef<AbortController | null>(null);
   const [expanded, setExpanded] = useState(true);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -60,67 +73,194 @@ function ConversationList() {
   }
 
   useEffect(() => {
-    let controller: AbortController | null = null;
-    const load = () => {
-      controller?.abort();
-      controller = new AbortController();
-      const current = controller;
+    const controller = new AbortController();
+    requestRef.current = controller;
+    moreRequestRef.current?.abort();
+    moreRequestRef.current = null;
+    const options = {
+      limit: PAGE_SIZE,
+      offset: 0,
+      q: query.trim(),
+      agent_id: agentFilter === "default" ? "default" : agentFilter.replace(/^bot:/, ""),
+      sort,
+    };
+    fetchSessions(controller.signal, options).then(data => {
+      if (controller.signal.aborted) return;
+      setSessions(data.sessions);
+      setTotal(data.total);
       setFailed(false);
-      fetchSessions(current.signal).then(data => {
-        if (!current.signal.aborted) setSessions(data.sessions);
-      }).catch(() => {
-        if (!current.signal.aborted) setFailed(true);
-      }).finally(() => { if (!current.signal.aborted) setLoading(false); });
-    };
-    load();
-    window.addEventListener("myhernes:sessions-changed", load);
-    window.addEventListener("focus", load);
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailed(true);
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
     return () => {
-      controller?.abort();
-      window.removeEventListener("myhernes:sessions-changed", load);
-      window.removeEventListener("focus", load);
+      controller.abort();
+      moreRequestRef.current?.abort();
+      moreRequestRef.current = null;
     };
-  }, [activeId, revision]);
+  }, [query, agentFilter, sort, revision]);
 
-  const filtered = sessions.filter(session => session.name.toLowerCase().includes(query.toLowerCase()));
+  useEffect(() => {
+    const reload = () => {
+      requestRef.current?.abort();
+      moreRequestRef.current?.abort();
+      moreRequestRef.current = null;
+      setLoading(true);
+      setLoadingMore(false);
+      setMoreFailed(false);
+      setRevision(value => value + 1);
+    };
+    window.addEventListener("myhernes:sessions-changed", reload);
+    window.addEventListener("focus", reload);
+    return () => {
+      window.removeEventListener("myhernes:sessions-changed", reload);
+      window.removeEventListener("focus", reload);
+    };
+  }, []);
+
+  function changeFilters(update: () => void) {
+    requestRef.current?.abort();
+    moreRequestRef.current?.abort();
+    moreRequestRef.current = null;
+    setLoading(true);
+    setLoadingMore(false);
+    setFailed(false);
+    setMoreFailed(false);
+    setExpanded(true);
+    update();
+  }
+
+  async function loadMore() {
+    if (loading || moreRequestRef.current || sessions.length >= total) return;
+    const controller = new AbortController();
+    moreRequestRef.current = controller;
+    setLoadingMore(true);
+    setMoreFailed(false);
+    try {
+      const data = await fetchSessions(controller.signal, {
+        limit: PAGE_SIZE,
+        offset: sessions.length,
+        q: query.trim(),
+        agent_id: agentFilter === "default" ? "default" : agentFilter.replace(/^bot:/, ""),
+        sort,
+      });
+      if (controller.signal.aborted) return;
+      setSessions(current => [...current, ...data.sessions.filter(item => !current.some(existing => existing.session_id === item.session_id))]);
+      setTotal(data.total);
+    } catch {
+      if (!controller.signal.aborted) setMoreFailed(true);
+    } finally {
+      if (!controller.signal.aborted) {
+        moreRequestRef.current = null;
+        setLoadingMore(false);
+      }
+    }
+  }
 
   return (
     <>
-      <div className="space-y-3 px-3 pt-3 pb-4">
-        <Button type="button" variant="outline" onClick={() => {
-          if (pathname === "/" && !activeId) window.dispatchEvent(new Event("myhernes:new-chat"));
-          else router.push("/");
-          setOpenMobile(false);
-        }} className="h-auto w-full justify-start gap-2 rounded-lg border-sidebar-border bg-background/50 px-3 py-2.5 hover:bg-sidebar-accent">
-          <Plus className="size-4" />New chat
-        </Button>
-        <div className="relative">
-          <Search className="absolute top-2.5 left-3 size-3.5 text-muted-foreground" />
-          <Input aria-label="Search conversations" value={query} onChange={event => setQuery(event.target.value)}
-            placeholder="Search conversations" className="h-9 rounded-lg border-sidebar-border bg-background/50 pl-9 pr-3 text-xs md:text-xs" />
+      <div className="shrink-0 px-3 pt-3">
+        <div className="flex items-center gap-1">
+          <div className="relative min-w-0 flex-1">
+            <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              aria-label="Search conversations"
+              aria-controls="conversation-list"
+              placeholder="Search"
+              value={query}
+              onChange={event => { const value = event.target.value; if (value !== query) changeFilters(() => setQuery(value)); }}
+              className="h-10 bg-sidebar-accent/50 pl-8 md:h-9"
+            />
+          </div>
+          <Button
+            type="button"
+            variant={showFilters || agentFilter || sort !== "recent" ? "secondary" : "ghost"}
+            size="icon"
+            className="size-10 shrink-0 text-muted-foreground md:size-8"
+            aria-label="Filter conversations"
+            aria-expanded={showFilters}
+            aria-controls="conversation-filters"
+            title="Filter conversations"
+            onClick={() => { setShowFilters(!showFilters); setExpanded(true); }}
+          >
+            <SlidersHorizontal aria-hidden="true" />
+          </Button>
+          <DropdownMenu onOpenChangeComplete={open => {
+            if (open || !pendingAddBot.current) return;
+            pendingAddBot.current = false;
+            setOpenMobile(false);
+            editAgent();
+          }}>
+            <DropdownMenuTrigger
+              render={<Button type="button" variant="ghost" size="icon" className="size-10 shrink-0 text-muted-foreground md:size-8" />}
+              aria-label="Create new"
+              title="Create new"
+            >
+              <Plus aria-hidden="true" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-36">
+              <DropdownMenuItem onClick={() => startChat()}><Plus aria-hidden="true" />New chat</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => { pendingAddBot.current = true; }}><Bot aria-hidden="true" />Add bot</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+        <div id="conversation-filters" hidden={!showFilters}>
+          <div className="mt-2 grid grid-cols-2 gap-2 rounded-lg border border-sidebar-border p-2">
+            <label className="grid min-w-0 gap-1 text-xs font-medium">
+              Bot
+              <select className="min-w-0 rounded-md border bg-background p-1.5" value={agentFilter}
+                onChange={event => { const value = event.target.value; if (value !== agentFilter) changeFilters(() => setAgentFilter(value)); }}>
+                <option value="">All bots</option>
+                <option value="default">MyHernes</option>
+                {agents.map(agent => <option key={agent.id} value={"bot:" + agent.id}>{agent.name}</option>)}
+              </select>
+            </label>
+            <label className="grid min-w-0 gap-1 text-xs font-medium">
+              Sort by
+              <select className="min-w-0 rounded-md border bg-background p-1.5" value={sort}
+                onChange={event => { const value = event.target.value as "recent" | "oldest" | "name"; if (value !== sort) changeFilters(() => setSort(value)); }}>
+                <option value="recent">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="name">Title A–Z</option>
+              </select>
+            </label>
+          </div>
         </div>
       </div>
-      <div className="flex items-center justify-between px-5 pb-2">
-        <Button type="button" variant="ghost" size="xs" aria-expanded={expanded} aria-controls="conversation-list" onClick={() => setExpanded(!expanded)} className="h-auto gap-1 p-0 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">{expanded ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />} Conversations</Button>
-        <span className="text-[10px] text-muted-foreground">{sessions.length || ""}</span>
+      <AgentList />
+      <div className="mt-4 flex items-center justify-between px-5 pb-2">
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          aria-expanded={expanded}
+          aria-controls="conversation-list"
+          onClick={() => setExpanded(!expanded)}
+          className="h-auto gap-1 p-0 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
+          {expanded ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+          Conversations
+        </Button>
+        <span className="text-[10px] text-muted-foreground">{!loading && !failed ? total || "" : ""}</span>
       </div>
-      <nav id="conversation-list" aria-label="Conversations" hidden={!expanded} className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
+      <nav id="conversation-list" aria-label="Conversations" hidden={!expanded} className="min-h-0 flex-1 overflow-y-auto px-2 pb-4" aria-busy={loading}>
         {loading && <p className="px-3 py-3 text-xs text-muted-foreground">Loading conversations…</p>}
         {failed && (
           <Button type="button" variant="ghost"
-            onClick={() => setRevision(value => value + 1)}
+            onClick={() => { setLoading(true); setFailed(false); setRevision(value => value + 1); }}
             className="h-auto justify-start gap-2 px-3 py-3 text-xs text-destructive">
             <RefreshCw className="size-3" />Couldn’t load chats. Retry
           </Button>)}
 
-        {!loading && !failed && filtered.length === 0 && (
-          <p className="px-3 py-3 text-xs leading-5 text-muted-foreground">
-            {query ? "No matching conversations." : "Your conversations will appear here."}
+        {!loading && !failed && sessions.length === 0 && (
+          <p role="status" className="px-3 py-3 text-xs leading-5 text-muted-foreground">
+            {query.trim() || agentFilter ? "No matching conversations." : "Your conversations will appear here."}
           </p>
         )}
 
         <SidebarMenu>
-          {filtered.map(session => (
+          {(!loading && !failed ? sessions : []).map(session => (
             <SidebarMenuItem key={session.session_id} className="rounded-lg hover:bg-sidebar-accent">
               {editing === session.session_id ? (
                 <form className="space-y-1 p-2" onSubmit={event => { event.preventDefault(); void saveConversationName(session.session_id); }}>
@@ -191,12 +331,18 @@ function ConversationList() {
             </SidebarMenuItem>
           ))}
         </SidebarMenu>
+        {!loading && !failed && sessions.length < total && (
+          <Button type="button" variant="ghost" size="sm" disabled={loadingMore}
+            onClick={() => void loadMore()} className="mt-2 w-full text-xs">
+            {loadingMore ? "Loading…" : moreFailed ? "Couldn’t load more. Retry" : "Load more"}
+          </Button>
+        )}
       </nav>
       <AlertDialog open={deleteTarget !== null} onOpenChange={open => { if (!open && !deleting) { setDeleteTarget(null); setDeleteError(""); } }}>
         <AlertDialogContent>
           <AlertDialogHeader><AlertDialogTitle>Delete conversation?</AlertDialogTitle><AlertDialogDescription>“{deleteTarget?.name}” and its messages will be permanently deleted.</AlertDialogDescription></AlertDialogHeader>
           {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}
-          <AlertDialogFooter><AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel><AlertDialogAction variant="destructive" disabled={deleting} onClick={() => void confirmConversationDeletion()}>{deleting ? "Deleting…" : "Delete"}</AlertDialogAction></AlertDialogFooter>
+          <AlertDialogFooter><AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel><Button variant="destructive" disabled={deleting} onClick={() => void confirmConversationDeletion()}>{deleting ? "Deleting…" : "Delete"}</Button></AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </>
@@ -204,66 +350,36 @@ function ConversationList() {
 }
 
 function AgentList() {
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
-  const [revision, setRevision] = useState(0);
-
-  useEffect(() => {
-    let controller: AbortController | undefined;
-    const load = () => {
-      controller?.abort();
-      controller = new AbortController();
-      const current = controller;
-      setFailed(false);
-      fetchAgents(current.signal).then(data => {
-        if (!current.signal.aborted) setAgents(data);
-      }).catch(() => {
-        if (!current.signal.aborted) setFailed(true);
-      }).finally(() => {
-        if (!current.signal.aborted) setLoading(false);
-      });
-    };
-    load();
-    window.addEventListener("focus", load);
-    window.addEventListener("myhernes:agents-changed", load);
-    return () => {
-      controller?.abort();
-      window.removeEventListener("focus", load);
-      window.removeEventListener("myhernes:agents-changed", load);
-    };
-  }, [revision]);
+  const { agents, loading, error, reload } = useConversationAgents();
+  // const { setOpenMobile } = useSidebar();
+  const startChat = useNewConversation();
+  const activeAgentId = useSearchParams()?.get("agent_id");
 
   return (
     <section aria-label="Agents" className="max-h-[40%] shrink-0 overflow-y-auto px-3 pt-4">
       <div className="px-2 pb-2 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
         Agents
       </div>
-      {loading && <p className="px-2 py-2 text-xs text-muted-foreground">Loading agents…</p>}
-      {failed && <Button type="button" variant="ghost" size="sm"
-        onClick={() => setRevision(value => value + 1)}
+      {loading && !agents.length && <p role="status" className="px-2 py-2 text-xs text-muted-foreground">Loading agents…</p>}
+      {error && <Button type="button" variant="ghost" size="sm"
+        onClick={reload}
         className="text-xs text-destructive">
         <RefreshCw className="size-3" />Couldn’t load agents. Retry
       </Button>}
-      {!loading && !failed && agents.length === 0 && <p className="px-2 py-2 text-xs text-muted-foreground">Your agents will appear here.</p>}
-      {!failed && <ul className="space-y-1.5">
+      {!loading && !error && agents.length === 0 && <p className="px-2 py-2 text-xs text-muted-foreground">Use Add bot to create your first agent.</p>}
+      <ul className="space-y-1.5">
         {agents.map(agent => (
-          <li key={agent.id} className="flex min-w-0 items-center gap-3 rounded-xl bg-sidebar-accent/60 px-3 py-2.5">
-            <Avatar size="lg" aria-hidden="true" className="size-10 rounded-xl after:rounded-xl">
-              <AvatarFallback className="rounded-xl bg-primary/15 font-semibold text-primary">
-                {agent.name.trim().charAt(0).toUpperCase() || "A"}
-              </AvatarFallback>
-            </Avatar>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-semibold text-sidebar-foreground" title={agent.name}>{agent.name}</p>
-              {(agent.title || agent.description) &&
-                <p className="truncate text-xs text-muted-foreground" title={agent.title || agent.description}>
-                  {agent.title || agent.description}
-                </p>}
-            </div>
+          <li key={agent.id} className={"flex min-w-0 items-center gap-1 rounded-xl pr-1 " + (activeAgentId === agent.id ? "bg-sidebar-accent" : "bg-none")}>
+            <button type="button" aria-label={"Chat with " + agent.name} onClick={() => startChat(agent.id)}
+              className="flex min-w-0 flex-1 items-center gap-2 rounded-xl px-2 py-1 text-left hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-sidebar-ring">
+              <AgentAvatar agent={agent} className="size-11" />
+              <span className="grid min-w-0 gap-0.5">
+                <span className="truncate text-sm font-medium" title={agent.name}>{agent.name}</span>
+              </span>
+            </button>
           </li>
         ))}
-      </ul>}
+      </ul>
     </section>
   );
 }
@@ -273,7 +389,6 @@ export function ConversationSidebar() {
     <Sidebar collapsible="offcanvas" className="border-r border-sidebar-border">
 
       <SidebarContent className="gap-0 overflow-hidden">
-        <AgentList />
         <Suspense
           fallback={<p className="px-5 py-4 text-xs text-muted-foreground">Loading conversations…</p>}>
           <ConversationList />

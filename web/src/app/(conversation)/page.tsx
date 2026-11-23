@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import ConversationTabs from "@/components/conversation/conversation-tabs";
+import { ConversationView } from "@/components/conversation/conversation-view";
 
 export default function ConversationPage() {
   return (
@@ -10,7 +10,7 @@ export default function ConversationPage() {
         </div>
       }
     >
-      <ConversationTabs />
+      <ConversationView />
     </Suspense>
   );
 }
