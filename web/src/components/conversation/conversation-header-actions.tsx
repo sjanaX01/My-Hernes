@@ -6,27 +6,30 @@ import { PanelRight } from "lucide-react";
 import { useConversationAgents } from "@/components/conversation/conversation-workspace";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
-import { fetchSession, type SessionHistory } from "@/lib/api";
+import { fetchSession, openPrimarySession, type SessionHistory } from "@/lib/api";
 
 function ConversationDetails() {
   const search = useSearchParams();
-  const { agents } = useConversationAgents();
+  const { agents, defaultAgentId, builtInAgentId, legacyApi } = useConversationAgents();
   const sessionId = search?.get("session_id");
+  const primaryAgentId = !sessionId && !legacyApi ? search?.get("agent_id") ?? defaultAgentId : null;
+  const conversationKey = sessionId ?? primaryAgentId;
   const [open, setOpen] = useState(false);
   const [result, setResult] = useState<{ id: string; history?: SessionHistory; error?: string } | null>(null);
-  const current = sessionId && result?.id === sessionId ? result : null;
-  const agent = agents.find(item => item.id === (current?.history?.agent_id ?? search?.get("agent_id")));
+  const current = conversationKey && result?.id === conversationKey ? result : null;
+  const agent = agents.find(item => item.id === (current?.history?.agent_id ?? (sessionId ? builtInAgentId : primaryAgentId)));
 
   useEffect(() => {
-    if (!open || !sessionId) return;
+    if (!open || !conversationKey) return;
     const controller = new AbortController();
-    fetchSession(sessionId, controller.signal).then(history => {
-      if (!controller.signal.aborted) setResult({ id: sessionId, history });
+    const opening = sessionId ? fetchSession(sessionId, controller.signal) : openPrimarySession(conversationKey, controller.signal);
+    opening.then(history => {
+      if (!controller.signal.aborted) setResult({ id: conversationKey, history });
     }).catch(reason => {
-      if (!controller.signal.aborted) setResult({ id: sessionId, error: reason instanceof Error ? reason.message : "Could not load details." });
+      if (!controller.signal.aborted) setResult({ id: conversationKey, error: reason instanceof Error ? reason.message : "Could not load details." });
     });
     return () => controller.abort();
-  }, [open, sessionId]);
+  }, [open, sessionId, conversationKey]);
 
   return (
     <Sheet open={open} onOpenChange={next => { setOpen(next); if (!next) setResult(null); }}>
@@ -37,7 +40,7 @@ function ConversationDetails() {
       <SheetContent side="right">
         <SheetHeader><SheetTitle>Conversation details</SheetTitle><SheetDescription>Details for the current chat.</SheetDescription></SheetHeader>
         {current?.error ? <p role="alert" className="px-4 text-sm text-destructive">{current.error}</p> :
-          sessionId && !current ? <p role="status" className="px-4 text-sm text-muted-foreground">Loading details…</p> :
+          conversationKey && !current ? <p role="status" className="px-4 text-sm text-muted-foreground">Loading details…</p> :
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-3 px-4 text-sm">
               <dt className="text-muted-foreground">Title</dt><dd>{current?.history?.name ?? "New chat"}</dd>
               <dt className="text-muted-foreground">Bot</dt><dd>{agent?.name ?? "MyHernes"}</dd>

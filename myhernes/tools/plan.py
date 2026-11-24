@@ -1,83 +1,90 @@
-from typing import List
-from pydantic import BaseModel, Field
+import json
+import sqlite3
+from contextlib import closing
+from typing import Annotated, Literal
+
 from langchain_core.tools import BaseTool, ToolException
 from langchain_core.tools.base import ArgsSchema
+from pydantic import BaseModel, Field, StringConstraints, TypeAdapter
 
+from myhernes.tools.utils.context import require_tool_context, tool_data_root
 from myhernes.tools.utils.registry import registry
-from myhernes.tools.files import _PROJECT_ROOT, _safe
 
-import logging
-log = logging.getLogger(__name__)
+
+PlanStatus = Literal["pending", "in_progress", "completed"]
+TaskText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
+
+
+class PlanItem(BaseModel):
+    task: TaskText
+    status: PlanStatus = "pending"
+
+
+PlanItems = Annotated[list[PlanItem], Field(max_length=20)]
+_PLAN_ITEMS = TypeAdapter(PlanItems)
+_STATUS_MARKS = {"pending": "[ ]", "in_progress": "[~]", "completed": "[x]"}
 
 
 class PlanInput(BaseModel):
-    action: str = Field(default="read", description="'update' to replace the whole plan, 'read' to display it")
-    items: List[dict] = Field(
+    action: Literal["read", "update"] = Field(
+        default="read",
+        description="Read the current plan, or replace it with the full ordered list.",
+    )
+    items: PlanItems = Field(
         default_factory=list,
-        description="With action='update': ordered items like {'task': 'fix bug', 'status': 'in_progress'}. Status: pending | in_progress | completed",
+        description="Plan items for update. Include unchanged items.",
     )
 
 
-_PLAN_PATH = _PROJECT_ROOT / ".agent" / "plan.json"
-_STATUS_OK = {"pending", "in_progress", "completed"}
-
-
-def _render(items: List[dict]) -> str:
-    lines = []
-    for it in items:
-        mark = {"pending": "[ ]", "in_progress": "[~]", "completed": "[x]"}.get(it.get("status", "pending"), "[?]")
-        lines.append(f"{mark} {it.get('task', '')}")
-    return "\n".join(lines) or "(empty plan)"
+def _render(items: list[PlanItem]) -> str:
+    return "\n".join(f"{_STATUS_MARKS[item.status]} {item.task}" for item in items)
 
 
 class PlanTool(BaseTool):
     name: str = "plan"
     description: str = (
-        "Track a task plan across turns and sessions (like Codex update_plan / VS Code "
-        "#todos). With action='update', give the FULL ordered list of items, each "
-        "{'task': str, 'status': 'pending'|'in_progress'|'completed'} â€” include "
-        "unchanged items too. Call it whenever plan state changes. action='read' "
-        "shows the current plan."
+        "Track an ordered task checklist for this conversation. Read the current plan, "
+        "or update it by providing the full list of tasks and their statuses. "
+        "Use pending, in_progress, or completed. Include unchanged tasks in an update."
     )
     args_schema: ArgsSchema | None = PlanInput
 
-    def _run(self, action: str = "read", items: List[dict] | None = None) -> str:
-        path = _safe(str(_PLAN_PATH), state_file=True)
-        if action == "read":
-            if not path.is_file():
-                return "(no plan yet; create one with action='update')"
-            try:
-                import json
-                stored = json.loads(path.read_text(encoding="utf-8")).get("items", [])
-            except (OSError, ValueError):
-                raise ToolException("Error reading plan.") from None
-            return _render(stored)
-
-        if action != "update":
-            raise ToolException(f"Error: unknown action {action!r}; use 'update' or 'read'.")
-        if not items:
-            raise ToolException("Error: items must be a non-empty list (or use action='read').")
-
-        cleaned = []
-        for i, it in enumerate(items, 1):
-            task = str(it.get("task", "")).strip()
-            status = str(it.get("status", "pending")).strip()
-            if not task:
-                raise ToolException(f"Error: item {i} has an empty 'task'.")
-            if status not in _STATUS_OK:
-                raise ToolException(f"Error: item {i} status {status!r} invalid; use one of {sorted(_STATUS_OK)}.")
-            cleaned.append({"task": task, "status": status})
+    def _run(self, action: Literal["read", "update"] = "read", items: list[PlanItem] | None = None) -> str:
+        context = require_tool_context()
+        scope = (context.agent_id, context.session_id)
+        if action == "update" and not items:
+            raise ToolException("Provide at least one plan item to update the checklist.")
 
         try:
-            import json
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({"items": cleaned}, indent=2), encoding="utf-8")
-        except OSError:
-            raise ToolException("Error writing plan.") from None
+            root = tool_data_root()
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with closing(sqlite3.connect(root / "plans.sqlite3")) as db, db:
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS plans (
+                        agent_id TEXT NOT NULL,
+                        session_id TEXT NOT NULL,
+                        items TEXT NOT NULL,
+                        PRIMARY KEY (agent_id, session_id)
+                    )
+                """)
+                if action == "read":
+                    row = db.execute(
+                        "SELECT items FROM plans WHERE agent_id = ? AND session_id = ?", scope
+                    ).fetchone()
+                    if row is None:
+                        return "(no plan yet; create one with action='update')"
+                    return _render(_PLAN_ITEMS.validate_json(row[0]))
 
-        n_done = sum(1 for x in cleaned if x["status"] == "completed")
-        log.info("plan update: %d items (%d completed)", len(cleaned), n_done)
-        return f"Plan saved ({n_done}/{len(cleaned)} completed):\n{_render(cleaned)}"
+                db.execute("""
+                    INSERT INTO plans (agent_id, session_id, items)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT (agent_id, session_id) DO UPDATE SET items = excluded.items
+                """, (*scope, json.dumps([item.model_dump() for item in items], ensure_ascii=False)))
+        except (OSError, sqlite3.Error, ValueError):
+            raise ToolException("Could not access the conversation plan.") from None
+
+        completed = sum(item.status == "completed" for item in items)
+        return f"Plan saved ({completed}/{len(items)} completed):\n{_render(items)}"
 
 
 registry.register(PlanTool())

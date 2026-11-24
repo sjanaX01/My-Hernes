@@ -1,10 +1,13 @@
 "use client";
 
-import { useState } from "react";
-import { Brain, Check, CircleAlert, CircleCheck, Copy, FileTextIcon, Terminal, Wrench } from "lucide-react";
+import { memo, useMemo, useState } from "react";
+import { ArrowUpRight, Brain, Check, CircleAlert, CircleCheck, Copy, Download, FileTextIcon, GitBranch, Globe, ListTree, Wrench } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
-import type { Agent, ChatMessage, MessagePart, ToolPart } from "@/lib/api";
+import { downloadArtifact, type Agent, type ChatMessage, type MessagePart, type ToolPart } from "@/lib/api";
+import { groupChatMessages, replyActivity, savedFinalReply, type LiveChatTurn } from "@/lib/chat-state";
+import { WEB_SEARCH_TOOL, webSearchSources } from "@/lib/web-search";
 import { AgentAvatar } from "@/components/agents/agent-avatar";
+import { TerminalTrace } from "@/components/conversation/terminal-trace";
 import { MarkdownContent, StreamingMarkdown } from "@/components/markdown-content";
 import { TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
@@ -14,9 +17,8 @@ import { Message, MessageFooter } from "@/components/ui/message";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Attachment, AttachmentContent, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 
-export type ChatMessageData = ChatMessage;
-
 const defaultAssistant = { id: "myhernes-default", name: "MyHernes", avatar: null };
+const ReplyMarkdown = memo(MarkdownContent);
 
 function ActivityDot({ animated }: { animated: boolean }) {
   return (
@@ -43,6 +45,41 @@ function ToolDetails({ title, value, className }: { title: string; value: string
   );
 }
 
+function ArtifactDownload({ output }: { output: string }) {
+  const [downloading, setDownloading] = useState(false);
+  const [error, setError] = useState("");
+  let artifact: { id: string; filename: string };
+  try {
+    const data = JSON.parse(output);
+    if (typeof data?.id !== "string" || !/^[0-9a-f]{32}$/.test(data.id) || typeof data.filename !== "string") return null;
+    artifact = data;
+  } catch {
+    return null;
+  }
+
+  async function save() {
+    setDownloading(true);
+    setError("");
+    try {
+      await downloadArtifact(artifact.id, artifact.filename);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not download the file.");
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  return (
+    <div className="space-y-1 px-2.5 pb-2">
+      <Button type="button" size="sm" variant="outline" disabled={downloading} onClick={() => void save()}>
+        <Download className="size-3.5" />
+        <span className="truncate">{downloading ? "Downloading…" : "Download " + artifact.filename}</span>
+      </Button>
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    </div>
+  );
+}
+
 function ToolRow({ part, active, animated }: { part: ToolPart; active: boolean; animated: boolean }) {
   const running = active && part.status === "running";
   const failed = part.status === "error";
@@ -50,26 +87,79 @@ function ToolRow({ part, active, animated }: { part: ToolPart; active: boolean; 
   const state = running ? "Running" : failed ? "Failed" : part.status === "done" ? "Completed" : "Interrupted";
   const input = Object.keys(part.args).length ? JSON.stringify(part.args, null, 2) : null;
   const output = part.error || part.output;
-  const Icon = failed || state === "Interrupted" ? CircleAlert
-    : part.status === "done" ? CircleCheck : typeof part.args.command === "string" ? Terminal : Wrench;
+  const Icon = failed || state === "Interrupted" ? CircleAlert : part.status === "done" ? CircleCheck : Wrench;
 
   return (
-    <TraceCollapsible>
-      <TraceCollapsibleTrigger title={label} className="px-2.5 py-1.5">
+    <>
+      <TraceCollapsible>
+        <TraceCollapsibleTrigger title={label} className="px-2.5 py-1.5">
+          <TraceLine status={failed ? "error" : undefined}>
+            <TraceIcon><Icon className={part.status === "done" ? "text-emerald-600 dark:text-emerald-400" : undefined} /></TraceIcon>
+            <TraceTitle><span className="font-medium text-foreground">{label}</span><span> · {state}</span></TraceTitle>
+            {running && <ActivityDot animated={animated} />}
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent className="space-y-3 text-xs">
+          {input && <ToolDetails title="Input" value={input} className="max-h-40" />}
+          {output ? <ToolDetails title="Result" value={output} className="max-h-64" /> : (
+            <section>
+              <h4 className="mb-1 font-medium text-foreground">Result</h4>
+              <p>{running ? "Waiting for the tool result…" : "No output was recorded."}</p>
+            </section>
+          )}
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+      {part.name === "create_artifact" && part.status === "done" && output && <ArtifactDownload output={output} />}
+    </>
+  );
+}
+
+function WebSearchTrace({ part }: { part: ToolPart }) {
+  const query = typeof part.args.query === "string" ? part.args.query.trim() : "";
+  const suffix = query ? " for " + query : "";
+  if (part.status === "running") {
+    return (
+      <TraceLine status="running" className="px-0.5 py-1">
+        <TraceIcon><Globe /></TraceIcon>
+        <TraceTitle title={query || undefined}>{"Searching the web" + suffix}</TraceTitle>
+      </TraceLine>
+    );
+  }
+
+  const failed = part.status === "error";
+  const output = part.error || part.output || "";
+  const sources = failed ? [] : webSearchSources(output);
+
+  return (
+    <TraceCollapsible defaultOpen={sources.length > 0}>
+      <TraceCollapsibleTrigger title={query || undefined} className="px-0.5 py-1">
         <TraceLine status={failed ? "error" : undefined}>
-          <TraceIcon><Icon className={part.status === "done" ? "text-emerald-600 dark:text-emerald-400" : undefined} /></TraceIcon>
-          <TraceTitle><span className="font-medium text-foreground">{label}</span><span> · {state}</span></TraceTitle>
-          {running && <ActivityDot animated={animated} />}
+          <TraceIcon>{failed ? <CircleAlert /> : <CircleCheck />}</TraceIcon>
+          <TraceTitle>{(failed ? "Web search failed" : "Searched the web") + suffix}</TraceTitle>
         </TraceLine>
       </TraceCollapsibleTrigger>
-      <TraceCollapsibleContent className="space-y-3 text-xs">
-        {input && <ToolDetails title="Input" value={input} className="max-h-40" />}
-        {output ? <ToolDetails title="Result" value={output} className="max-h-64" /> : (
-          <section>
-            <h4 className="mb-1 font-medium text-foreground">Result</h4>
-            <p>{running ? "Waiting for the tool result…" : "No output was recorded."}</p>
-          </section>
-        )}
+      <TraceCollapsibleContent className="mt-0.5 ml-2 pl-3 text-sm">
+        {sources.length ? (
+          <ul className="flex flex-col gap-1">
+            {sources.map(source => (
+              <li key={source.href} className="min-w-0">
+                <a href={source.href} target="_blank" rel="noreferrer noopener" title={source.title}
+                  className="block w-fit max-w-full rounded-sm hover:underline focus-visible:outline-2 focus-visible:outline-ring">
+                  <TraceLine>
+                    <TraceIcon><Globe /></TraceIcon>
+                    <TraceTitle className="text-foreground/90">{source.title}</TraceTitle>
+                    {source.title !== source.hostname && (
+                      <span className="max-w-[40%] shrink-0 truncate text-xs text-muted-foreground">
+                        <span aria-hidden="true" className="mr-1">|</span>{source.hostname}
+                      </span>
+                    )}
+                    <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" />
+                  </TraceLine>
+                </a>
+              </li>
+            ))}
+          </ul>
+        ) : <p>{output || (failed ? "The search could not finish." : "No sources were returned.")}</p>}
       </TraceCollapsibleContent>
     </TraceCollapsible>
   );
@@ -98,6 +188,10 @@ function StepRow({ part, active, latest, animated }: {
   animated: boolean;
 }) {
   if (part.type !== "text" && part.type !== "reasoning" && part.type !== "tool") return null;
+  if (part.type === "tool" && part.name === WEB_SEARCH_TOOL) return <WebSearchTrace part={part} />;
+  if (part.type === "tool" && (part.name === "terminal" || typeof part.args.command === "string")) {
+    return <TerminalTrace part={part} active={active} />;
+  }
 
   return (
     <motion.div
@@ -113,30 +207,57 @@ function StepRow({ part, active, latest, animated }: {
   );
 }
 
-function currentActivity(messages: ChatMessage[], activeMessageId: string | null, isSending: boolean) {
-  if (!isSending) return { label: "", show: false };
+const AssistantRound = memo(function AssistantRound({ round, active, animated }: {
+  round: ChatMessage; active: boolean; animated: boolean;
+}) {
+  return round.parts.map((part, index) => (
+    <StepRow key={part.type === "tool" ? "tool:" + part.id : index} part={part}
+      active={active} latest={index === round.parts.length - 1} animated={animated} />
+  ));
+});
 
-  const active = messages.find(message => message.id === activeMessageId);
-  const tool = active?.parts.find(part => part.type === "tool" && part.status === "running");
-  if (tool?.type === "tool") return { label: "Running " + toolLabel(tool.name), show: false };
+const ReplyActivity = memo(function ReplyActivity({ rounds, final, pending, activeMessageId, animated }: {
+  rounds: ChatMessage[];
+  final: ChatMessage | null;
+  pending: boolean;
+  activeMessageId: string | null;
+  animated: boolean;
+}) {
+  const activity = replyActivity(rounds, final);
+  if (!pending && !activity.length) return null;
 
-  const latest = active?.parts.at(-1);
-  if (latest?.type === "reasoning") return { label: "Thinking", show: false };
-  if (latest?.type === "text") return { label: "Writing reply…", show: true };
-  const lastMessage = messages.at(-1);
-  if (latest?.type === "tool" || lastMessage?.parts.some(part => part.type === "tool")) {
-    return { label: "Continuing after tool call…", show: true };
-  }
-  if (!active && lastMessage?.role === "assistant") return { label: "", show: false };
-  return { label: "Waiting for reply…", show: true };
-}
+  return (
+    <TraceCollapsible>
+      <TraceCollapsibleTrigger className="px-0.5 py-1">
+        <TraceLine status={pending ? "running" : undefined}>
+          <TraceIcon><ListTree /></TraceIcon>
+          <TraceTitle>{pending ? "Working…" : "Activity"}</TraceTitle>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent className="space-y-2">
+        {activity.map(round => (
+          <AssistantRound key={round.id} round={round} active={pending && activeMessageId === round.id} animated={animated} />
+        ))}
+        {!activity.length && <p className="text-sm">Waiting for activity…</p>}
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  );
+});
 
 export default function ConversationMessages({
-  messages, isSending, activeMessageId, agent,
-}: { messages: ChatMessage[]; isSending: boolean; activeMessageId: string | null; agent?: Agent }) {
-  const assistant = agent ?? defaultAssistant;
+  messages, liveTurn, isSending, assistant = defaultAssistant, onBranch, branchDisabled,
+}: {
+  messages: ChatMessage[];
+  liveTurn: LiveChatTurn | null;
+  isSending: boolean;
+  assistant?: Pick<Agent, "id" | "name" | "avatar">;
+  onBranch?: (messageId: string) => void;
+  branchDisabled?: boolean;
+}) {
   const animated = !useReducedMotion();
-  const activity = currentActivity(messages, activeMessageId, isSending);
+  const savedRows = useMemo(() => groupChatMessages(messages), [messages]);
+  const rows = liveTurn ? [...savedRows, ...groupChatMessages(liveTurn.messages)] : savedRows;
+  const waitingForReply = isSending && liveTurn?.messages.at(-1)?.role === "user";
   const [copied, setCopied] = useState<string | null>(null);
 
   const copyMessage = async (message: ChatMessage) => {
@@ -146,27 +267,23 @@ export default function ConversationMessages({
 
   return (
     <MessageScrollerProvider autoScroll>
-      <span role="status" className="sr-only">{activity.label}</span>
+      <span role="status" className="sr-only">{isSending ? "Working on reply…" : ""}</span>
       <MessageScroller className="relative h-full min-h-0">
         <MessageScrollerViewport className="h-full overflow-y-auto overscroll-contain"
           aria-label="Conversation" aria-busy={isSending}>
-          <MessageScrollerContent className="mx-auto flex w-full max-w-3xl flex-col gap-0 px-4 py-8 sm:px-6">
-            {messages.map((message, messageIndex) => {
-              const isUser = message.role === "user";
-              const continuesAssistant = !isUser && messages[messageIndex - 1]?.role === "assistant";
-              const active = activeMessageId === message.id;
-
-              return (
-                <MessageScrollerItem key={message.id} messageId={message.id} scrollAnchor={isUser}
-                  aria-label={isUser ? "Your message" : assistant.name + " message"}
-                  className={"min-w-0 w-full" + (messageIndex === 0 ? "" : continuesAssistant ? " mt-2" : " mt-8")}>
-                  {isUser ? (
-                    <motion.div initial={isSending && animated ? { opacity: 0, y: 4 } : false}
+          <MessageScrollerContent className="mx-auto flex w-full max-w-4xl flex-col gap-0 px-4 py-8 sm:px-6">
+            {rows.map((row, index) => {
+              const pending = index >= savedRows.length;
+              const rowClass = "min-w-0 w-full" + (index === 0 ? "" : " mt-8");
+              if (row.kind === "user") {
+                return (
+                  <MessageScrollerItem key={row.id} messageId={row.id} scrollAnchor aria-label="Your message" className={rowClass}>
+                    <motion.div initial={pending && animated ? { opacity: 0, y: 4 } : false}
                       animate={{ opacity: 1, y: 0 }} transition={{ duration: animated ? 0.2 : 0 }}>
                       <Message align="end">
                         <Bubble align="end" variant="muted">
                           <BubbleContent className="flex flex-col gap-2 whitespace-pre-wrap px-4 py-2.5 text-[15px] leading-6">
-                            {message.parts.map((part, index) => part.type === "text" ? <span key={index}>{part.text}</span>
+                            {row.message.parts.map((part, index) => part.type === "text" ? <span key={index}>{part.text}</span>
                               : part.type === "file" || part.type === "image" ? (
                                 <Attachment key={index} size="sm">
                                   <AttachmentMedia><FileTextIcon /></AttachmentMedia>
@@ -177,38 +294,44 @@ export default function ConversationMessages({
                         </Bubble>
                       </Message>
                     </motion.div>
-                  ) : (
-                    <Message align="start" className="group/assistant-message">
-                      <div className="flex min-w-0 flex-col gap-2">
-                        {!continuesAssistant && (
-                          <div className="flex items-center gap-2 text-xs font-medium">
-                            <AgentAvatar agent={assistant} className="size-6" />{assistant.name}
-                          </div>
-                        )}
-                        {message.parts.map((part, index) => (
-                          <StepRow key={part.type === "tool" ? "tool:" + part.id : index} part={part}
-                            active={active} latest={index === message.parts.length - 1} animated={animated} />
-                        ))}
+                  </MessageScrollerItem>
+                );
+              }
+
+              const final = savedFinalReply(row.rounds, pending);
+              return (
+                <MessageScrollerItem key={row.id} messageId={row.id} aria-label={assistant.name + " message"} className={rowClass}>
+                  <Message align="start" className="group/assistant-message">
+                    <div className="flex min-w-0 flex-col gap-2">
+                      <div className="flex items-center gap-2 text-xs font-medium">
+                        <AgentAvatar agent={assistant} className="size-6" />{assistant.name}
                       </div>
-                    </Message>
-                  )}
-                  {!isUser && !active && message.content && (
+                      <ReplyActivity rounds={row.rounds} final={final} pending={pending} animated={animated}
+                        activeMessageId={pending ? liveTurn?.activeMessageId ?? null : null} />
+                      {final && <ReplyMarkdown>{final.content}</ReplyMarkdown>}
+                    </div>
+                  </Message>
+                  {final && (
                     <MessageFooter className="mt-2 flex items-center gap-0.5 px-0 text-muted-foreground">
-                      <Button type="button" variant="ghost" size="icon-xs" onClick={() => void copyMessage(message)}
+                      <Button type="button" variant="ghost" size="icon-xs" onClick={() => void copyMessage(final)}
                         aria-label="Copy response" className="rounded-md text-muted-foreground hover:text-foreground"
-                        title={copied === message.id ? "Copied" : "Copy response"}>
-                        {copied === message.id ? <Check className="size-3.5 text-emerald-700 dark:text-emerald-400" /> : <Copy className="size-3.5" />}
+                        title={copied === final.id ? "Copied" : "Copy response"}>
+                        {copied === final.id ? <Check className="size-3.5 text-emerald-700 dark:text-emerald-400" /> : <Copy className="size-3.5" />}
                       </Button>
+                      {onBranch && <Button type="button" variant="ghost" size="xs" disabled={branchDisabled}
+                        onClick={() => onBranch(final.id)} title="Branch from this reply">
+                        <GitBranch className="size-3.5" />Branch
+                      </Button>}
                     </MessageFooter>
                   )}
                 </MessageScrollerItem>
               );
             })}
-            {activity.show && (
-              <motion.p key={activity.label} aria-hidden="true" className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"
-                initial={animated ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={{ duration: animated ? 0.18 : 0 }}>
-                <ActivityDot animated={animated} />{activity.label}
-              </motion.p>
+            {waitingForReply && (
+              <TraceLine status="running" className="mt-8" aria-hidden="true">
+                <TraceIcon><ListTree /></TraceIcon>
+                <TraceTitle>Working…</TraceTitle>
+              </TraceLine>
             )}
           </MessageScrollerContent>
         </MessageScrollerViewport>

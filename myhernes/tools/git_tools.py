@@ -7,6 +7,7 @@ from langchain_core.tools.base import ArgsSchema
 
 from myhernes.tools.utils.registry import registry
 from myhernes.tools.files import _safe, _PROJECT_ROOT
+from myhernes.tools.utils.context import current_tool_context
 from myhernes.tools.utils.shell import _clean_env, truncate
 
 import logging
@@ -17,6 +18,9 @@ _TIMEOUT = 30
 
 def _git(args: List[str]) -> tuple[int, str]:
     """Run one git command in the project root; never raises on nonzero exit."""
+    context = current_tool_context()
+    if context and context.workspace:
+        raise ToolException("Host Git commands are unavailable in an isolated agent workspace.")
     try:
         p = subprocess.run(
             ["git", "--literal-pathspecs", *args], cwd=_PROJECT_ROOT, capture_output=True,

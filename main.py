@@ -4,11 +4,12 @@ import logging as log
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import RLock
+from typing import Callable
 from uuid import uuid4
 
 from myhernes.providers.base import ChatProvider
 from myhernes.providers.registry import get_provider
-from myhernes.tools.utils.registry import ToolRegistry, registry, SAFE_DEFAULT_TOOL_NAMES
+from myhernes.tools.utils.registry import HOST_ONLY_TOOL_NAMES, SAFE_DEFAULT_TOOL_NAMES, ToolRegistry, registry
 from myhernes.core.agent import AIAgent
 
 # imports register the tools into `registry` (import side effect)
@@ -21,9 +22,14 @@ LOG_DIR = Path(BASE_DIR, "log_dir")
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 AGENT_PATH = Path(os.getenv("MYHERNES_AGENT_PATH") or Path(__file__).resolve().parent / "agent.json")
 AGENT_PROFILE_LOCK = RLock()
+BUILT_IN_AGENT_ID = "myhernes-default"
 
 
 class DuplicateAgentId(ValueError):
+    pass
+
+
+class BuiltInAgentDeletion(ValueError):
     pass
 
 
@@ -39,9 +45,16 @@ def _read_agent_config(path: Path) -> dict:
         return {"agent": []}
     if not isinstance(config, dict) or not isinstance(config.get("agent"), list):
         raise ValueError(f'{path} must contain an object with an "agent" list')
+    ids: set[str] = set()
     for profile in config["agent"]:
-        if not isinstance(profile, dict) or not isinstance(profile.get("id"), str):
+        if not isinstance(profile, dict) or not isinstance(profile.get("id"), str) or not profile["id"]:
             raise ValueError(f"{path} contains an invalid agent entry")
+        if profile["id"] in ids:
+            raise ValueError(f"{path} contains duplicate agent IDs")
+        ids.add(profile["id"])
+    for key in ("built_in_agent_id", "default_agent_id"):
+        if key in config and (not isinstance(config[key], str) or config[key] not in ids):
+            raise ValueError(f"{path} has an invalid {key}")
     return config
 
 
@@ -59,6 +72,45 @@ def _save_agent_config(path: Path, config: dict) -> None:
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
+
+
+def read_agent_registry(*, path: Path | str | None = None) -> dict:
+    """Load profiles and add the built-in agent to old or new stores once."""
+    path = Path(path or AGENT_PATH)
+    with AGENT_PROFILE_LOCK:
+        config = _read_agent_config(path)
+        if "built_in_agent_id" in config and "default_agent_id" in config:
+            return config
+
+        if "built_in_agent_id" not in config:
+            existing = {profile["id"] for profile in config["agent"]}
+            built_in_id = BUILT_IN_AGENT_ID
+            while built_in_id in existing:
+                built_in_id = generate_agent_id()
+            config["agent"].append({
+                "id": built_in_id, "name": "MyHernes", "provider": st.provider,
+                "model": st.model, "tools": list(SAFE_DEFAULT_TOOL_NAMES),
+                "system_prompt": st.system_prompt, "reasoning_effort": st.effort,
+                "title": "", "description": "", "identity": "", "behavior": "",
+                "avatar": None, "allow_shared_workspace": False,
+            })
+            config["built_in_agent_id"] = built_in_id
+        config.setdefault("default_agent_id", config["built_in_agent_id"])
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _save_agent_config(path, config)
+        return config
+
+
+def set_default_agent(agent_id: str, *, path: Path | str | None = None) -> str:
+    path = Path(path or AGENT_PATH)
+    with AGENT_PROFILE_LOCK:
+        config = _read_agent_config(path)
+        if not any(profile["id"] == agent_id for profile in config["agent"]):
+            raise KeyError(agent_id)
+        if config.get("default_agent_id") != agent_id:
+            config["default_agent_id"] = agent_id
+            _save_agent_config(path, config)
+        return agent_id
 
 
 def read_agent_profiles(*, path: Path | str | None = None) -> list[dict]:
@@ -86,12 +138,31 @@ def update_agent_profile(agent_id: str, changes: dict, *, path: Path | str | Non
     raise KeyError(agent_id)
 
 
-def _agent_tools(names: list[str]) -> ToolRegistry:
+def delete_agent_profile(agent_id: str, *, path: Path | str | None = None) -> str:
+    path = Path(path or AGENT_PATH)
+    with AGENT_PROFILE_LOCK:
+        config = read_agent_registry(path=path)
+        if agent_id == config["built_in_agent_id"]:
+            raise BuiltInAgentDeletion(agent_id)
+        remaining = [profile for profile in config["agent"] if profile["id"] != agent_id]
+        if len(remaining) == len(config["agent"]):
+            raise KeyError(agent_id)
+        config["agent"] = remaining
+        if config["default_agent_id"] == agent_id:
+            config["default_agent_id"] = config["built_in_agent_id"]
+        _save_agent_config(path, config)
+        return config["default_agent_id"]
+
+
+def _agent_tools(names: list[str], terminal_approval: Callable[[str], bool] | None = None) -> ToolRegistry:
     available = {tool.name: tool for tool in registry.all()}
     unknown = [name for name in names if name not in available]
     if unknown:
         raise ValueError(f"Unknown tools: {', '.join(unknown)}")
-    return ToolRegistry([available[name] for name in names])
+    tools = ToolRegistry([available[name] for name in names if name not in HOST_ONLY_TOOL_NAMES])
+    if "terminal" in names and terminal_approval is not None:
+        tools.register(available["terminal"].model_copy(update={"workspace_approver": terminal_approval}))
+    return tools
 
 
 def agent_from_profile(
@@ -100,8 +171,10 @@ def agent_from_profile(
     chat_provider: ChatProvider | None = None,
     system_prompt: str | None = None,
     reasoning_effort: str | None = None,
+    context_window: int | None = None,
+    terminal_approval: Callable[[str], bool] | None = None,
 ) -> AIAgent:
-    tools = _agent_tools(profile["tools"])
+    tools = _agent_tools(profile["tools"], terminal_approval)
     return AIAgent(
         id=profile["id"],
         name=profile["name"],
@@ -110,16 +183,17 @@ def agent_from_profile(
         tools=tools,
         system_prompt=profile.get("system_prompt", "") if system_prompt is None else system_prompt,
         description=profile.get("description", ""),
-        reasoning_effort=reasoning_effort or profile.get("reasoning_effort", st.effort),
+        reasoning_effort=reasoning_effort or profile.get("reasoning_effort", "low"),
         identity=profile.get("identity", ""),
         behavior=profile.get("behavior", ""),
         avatar=profile.get("avatar"),
+        allow_shared_workspace=profile.get("allow_shared_workspace") is True,
+        context_window=context_window,
     )
 
 
 def create_agent(
-    id: str | None = None,
-    name: str = "Jine",
+    name: str = "MyHernes",
     title: str = "",
     provider: str = st.provider,
     tools: list[str] | None = None,
@@ -131,7 +205,9 @@ def create_agent(
     identity: str = "",
     behavior: str = "",
     avatar: dict | None = None,
+    allow_shared_workspace: bool = False,
     path: Path | str | None = None,
+    id: str | None = None,
 ) -> AIAgent:
     """Build an agent, append its configuration to agent.json, and return it.
 
@@ -152,6 +228,7 @@ def create_agent(
         "identity": identity,
         "behavior": behavior,
         "avatar": avatar,
+        "allow_shared_workspace": allow_shared_workspace,
     }
     with AGENT_PROFILE_LOCK:
         config = _read_agent_config(path)
@@ -173,7 +250,6 @@ def load_agents(*, path: Path | str | None = None) -> list[AIAgent]:
 
 if __name__ == "__main__":
     setup_logging(LOG_DIR)
-    log.info("starting, model=%s, log=%s", st.model, LOG_DIR)
-    agents = load_agents()
-    agent = agents[0] if agents else create_agent()
-    agent.run("848f6b22-61dc-41b5-be1e-18ce3bcd3fe2")
+    config = read_agent_registry()
+    agent = agent_from_profile(read_agent_profile(config["default_agent_id"]))
+    agent.run()

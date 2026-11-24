@@ -6,28 +6,26 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } fro
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { Input } from "@/components/ui/input";
 import { ACCEPTED_FILES, type AttachmentFile } from "@/lib/user-content";
-import { useSendShortcut } from "@/components/settings/preferences";
 
 type ConversationComposerProps = {
   value: string;
-  recipient?: string;
   onChange: (value: string) => void;
   onSend: () => void;
   disabled?: boolean;
   sendDisabled?: boolean;
   isSending?: boolean;
   modelSelector?: ReactNode;
+  contextAction?: ReactNode;
   files: AttachmentFile[];
   onFilesChange: (files: AttachmentFile[]) => void;
 };
 export default function ConversationComposer({
-  value, recipient = "MyHernes", onChange, onSend, disabled = false, sendDisabled = false, isSending = false,
-  modelSelector, files, onFilesChange,
+  value, onChange, onSend, disabled = false, sendDisabled = false, isSending = false,
+  modelSelector, contextAction, files, onFilesChange,
 }: ConversationComposerProps) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isDisabled = disabled || isSending;
-  const sendOnEnter = useSendShortcut() === "enter";
   const canSend = !isDisabled && !sendDisabled && Boolean(value.trim() || files.length);
 
   const submit = (event: FormEvent) => {
@@ -35,9 +33,7 @@ export default function ConversationComposer({
     if (canSend) onSend();
   };
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    const hasModifier = event.ctrlKey || event.metaKey;
-    if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.nativeEvent.isComposing
-      && (sendOnEnter ? !hasModifier : hasModifier)) {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       if (canSend) onSend();
     }
@@ -59,7 +55,7 @@ export default function ConversationComposer({
     event.target.value = ""
   }
   return (
-    <div className="mx-auto w-full max-w-3xl px-4 pb-4 pt-3 sm:px-6">
+    <div className="mx-auto w-full max-w-4xl px-4 pb-4 pt-3 sm:px-6">
       <form onSubmit={submit}>
         <Input
           ref={fileInputRef}
@@ -124,6 +120,7 @@ export default function ConversationComposer({
               <Paperclip className="size-4" />
             </InputGroupButton>
             <div className="min-w-0 flex-1">{modelSelector}</div>
+            {contextAction}
             <InputGroupButton
               size="icon-sm"
               variant="default"
@@ -137,11 +134,11 @@ export default function ConversationComposer({
           </InputGroupAddon>
         </InputGroup>
 
-        <label htmlFor="chat-message" className="sr-only">Message {recipient}</label>
+        <label htmlFor="chat-message" className="sr-only">Message MyHernes</label>
 
       </form>
       <p className="mt-2 text-center text-[11px] text-muted-foreground">
-        {sendOnEnter ? "Enter to send · Shift + Enter for a new line" : "Ctrl / ⌘ + Enter to send · Enter for a new line"}
+        Enter to send · Shift + Enter for a new line
       </p>
     </div>
   );

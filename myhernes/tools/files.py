@@ -9,6 +9,7 @@ from langchain_core.tools.base import ArgsSchema
 
 from config import ROOT_DIR
 from myhernes.tools.utils import registry
+from myhernes.tools.utils.context import current_tool_context
 from myhernes.tools.utils.shell import truncate
 
 import logging
@@ -42,19 +43,32 @@ def _protected(part: str) -> bool:
     )
 
 
-def _safe(path_str: str, *, state_file: bool = False) -> Path:
-    """Confine access to the repository and refuse linked or protected entries."""
+def _workspace_target(path_str: str) -> tuple[Path, Path]:
     path = Path(path_str)
+    context = current_tool_context()
+    workspace = context.workspace if context else None
+    if workspace is None:
+        return _PROJECT_ROOT, path
+    shared = not path.anchor and path.parts[:1] == ("@shared",)
+    return workspace.root(shared=shared), Path(*path.parts[1:]) if shared else path
+
+
+def _safe(path_str: str | Path, *, state_file: bool = False, root: Path | None = None) -> Path:
+    """Confine access to the active workspace and refuse linked or protected entries."""
+    if root is None:
+        root, path = _workspace_target(str(path_str))
+    else:
+        path = Path(path_str)
     if not path.is_absolute():
         if path.anchor:
-            raise PermissionError("Path is outside the project.")
-        path = _PROJECT_ROOT / path
+            raise PermissionError("Path is outside the workspace.")
+        path = root / path
     try:
-        parts = path.relative_to(_PROJECT_ROOT).parts
+        parts = path.relative_to(root).parts
     except ValueError:
-        raise PermissionError("Path is outside the project.") from None
+        raise PermissionError("Path is outside the workspace.") from None
 
-    current = _PROJECT_ROOT
+    current = root
     for index, part in enumerate(parts):
         allowed_state = state_file and index == 0 and part == ".agent"
         if (
@@ -78,15 +92,15 @@ def _safe(path_str: str, *, state_file: bool = False) -> Path:
     return current
 
 
-def _iter_project_files(start: Path, *, include_dirs: bool = False):
+def _iter_workspace_files(start: Path, root: Path, *, include_dirs: bool = False):
     for dirpath, dirnames, filenames in os.walk(start):
         directory = Path(dirpath)
-        dirnames[:] = [d for d in dirnames if _visible(directory / d)]
+        dirnames[:] = [d for d in dirnames if _visible(directory / d, root)]
         if include_dirs:
             yield from (directory / name for name in dirnames)
         for name in filenames:
             path = directory / name
-            if name.casefold() not in _SKIP_FILES and _visible(path):
+            if name.casefold() not in _SKIP_FILES and _visible(path, root):
                 yield path
 
 
@@ -99,12 +113,20 @@ def _matches_glob(parts: tuple[str, ...], pattern: tuple[str, ...]) -> bool:
                 and _matches_glob(parts[1:], pattern[1:]))
 
 
-def _visible(path: Path) -> bool:
+def _visible(path: Path, root: Path) -> bool:
     try:
-        _safe(str(path))
+        _safe(path, root=root)
         return True
     except OSError:
         return False
+
+
+def _display_path(path: Path, root: Path) -> Path:
+    relative = path.relative_to(root)
+    context = current_tool_context()
+    if context and context.workspace and root.name == "shared":
+        return Path("@shared") / relative
+    return relative
 
 
 def _bounded_text(path: Path) -> str:
@@ -116,7 +138,7 @@ def _bounded_text(path: Path) -> str:
 
 
 class ReadFileInput(BaseModel):
-    path: str = Field(description="File path, relative to the project root")
+    path: str = Field(description="File path, relative to the workspace root")
     offset: int = Field(default=1, ge=1, description="1-based line number to start from")
     limit: int = Field(default=2000, ge=1, le=5000, description="Max lines to read")
 
@@ -124,7 +146,7 @@ class ReadFileInput(BaseModel):
 class ReadFileTool(BaseTool):
     name: str = "read_file"
     description: str = (
-        "Read a text file inside the project. Returns numbered lines. "
+        "Read a text file inside the workspace. Returns numbered lines. "
         "Start with a small limit; raise offset to page through a big file."
     )
     args_schema: ArgsSchema | None = ReadFileInput
@@ -153,23 +175,24 @@ class ReadFileTool(BaseTool):
 
 
 class ListDirInput(BaseModel):
-    path: str = Field(default=".", description="Directory path, relative to the project root")
+    path: str = Field(default=".", description="Directory path, relative to the workspace root")
 
 
 class ListDirTool(BaseTool):
     name: str = "list_dir"
-    description: str = "List the files and subdirectories of a directory inside the project."
+    description: str = "List the files and subdirectories of a directory inside the workspace."
     args_schema: ArgsSchema | None = ListDirInput
 
     def _run(self, path: str = ".") -> str:
         try:
-            p = _safe(path)
+            root, target = _workspace_target(path)
+            p = _safe(target, root=root)
         except PermissionError:
             raise ToolException("Path is restricted or inaccessible.") from None
         if not p.is_dir():
             raise ToolException(f"Error: not a directory: {path}")
         try:
-            entries = sorted((entry for entry in p.iterdir() if _visible(entry)), key=lambda e: (not e.is_dir(), e.name.lower()))
+            entries = sorted((entry for entry in p.iterdir() if _visible(entry, root)), key=lambda e: (not e.is_dir(), e.name.lower()))
         except PermissionError:
             raise ToolException("Path is restricted or inaccessible.") from None
         out = []
@@ -186,14 +209,14 @@ class ListDirTool(BaseTool):
 
 
 class WriteFileInput(BaseModel):
-    path: str = Field(description="File path, relative to the project root")
+    path: str = Field(description="File path, relative to the workspace root")
     content: str = Field(description="Full file content to write (overwrites if the file exists)")
 
 
 class WriteFileTool(BaseTool):
     name: str = "write_file"
     description: str = (
-        "Create or overwrite a text file inside the project with the given content. "
+        "Create or overwrite a text file inside the workspace with the given content. "
         "Parent directories are created as needed. For editing existing files, prefer "
         "edit_file with an exact match."
     )
@@ -214,7 +237,7 @@ class WriteFileTool(BaseTool):
 
 
 class EditFileInput(BaseModel):
-    path: str = Field(description="File path, relative to the project root")
+    path: str = Field(description="File path, relative to the workspace root")
     old_string: str = Field(description="Exact text to replace, including whitespace. Must match the file exactly.")
     new_string: str = Field(description="Replacement text")
     allow_multiple: bool = Field(default=False, description="Replace every occurrence instead of erroring when the text is not unique")
@@ -223,7 +246,7 @@ class EditFileInput(BaseModel):
 class EditFileTool(BaseTool):
     name: str = "edit_file"
     description: str = (
-        "Edit an existing project file by replacing exact text, without rewriting the "
+        "Edit an existing workspace file by replacing exact text, without rewriting the "
         "whole file. old_string must match the file character-for-character; include "
         "enough surrounding lines to make it unique. Fails loudly on 0 matches or "
         "ambiguous matches. Prefer this over write_file for small changes."
@@ -272,7 +295,7 @@ class EditFileTool(BaseTool):
 
 class SearchFilesInput(BaseModel):
     pattern: str = Field(description="Regular expression (Rust/PCRE style) to find in file contents")
-    path: str = Field(default=".", description="Directory or file to search, relative to the project root")
+    path: str = Field(default=".", description="Directory or file to search, relative to the workspace root")
     glob: str = Field(default="", description="Only search files whose path matches this pattern, e.g. '*.py'")
     max_results: int = Field(default=30, ge=1, le=200, description="Max matches to return")
 
@@ -280,7 +303,7 @@ class SearchFilesInput(BaseModel):
 class SearchFilesTool(BaseTool):
     name: str = "search_files"
     description: str = (
-        "Search file contents in the project with a regex and get back matches as "
+        "Search file contents in the workspace with a regex and get back matches as "
         "file:line: text. Skips dependencies (node_modules, .venv) and caches. Use "
         "before editing to locate code. Untrusted third-party content."
     )
@@ -293,33 +316,31 @@ class SearchFilesTool(BaseTool):
             raise ToolException(f"Error: invalid regex: {e}")
 
         try:
-            scope = _safe(path)
+            root, target = _workspace_target(path)
+            scope = _safe(target, root=root)
         except PermissionError:
             raise ToolException("Path is restricted or inaccessible.") from None
         if scope.is_file():
             candidates = [scope]
         elif scope.is_dir():
-            candidates = _iter_project_files(scope)
+            candidates = _iter_workspace_files(scope, root)
         else:
             raise ToolException(f"Error: not found: {path}")
 
         matches: list[str] = []
         truncated = False
         for fp in candidates:
-            if glob and not fnmatch.fnmatch(str(fp.relative_to(_PROJECT_ROOT)), glob):
+            if glob and not fnmatch.fnmatch(str(fp.relative_to(root)), glob):
                 continue
             try:
-                if _safe(str(fp)).stat().st_size > _MAX_FILE_BYTES:
+                if _safe(fp, root=root).stat().st_size > _MAX_FILE_BYTES:
                     continue
                 text = _bounded_text(fp)
             except (OSError, ToolException):
                 continue
             if "\0" in text:            # binary
                 continue
-            try:
-                rel = fp.relative_to(_PROJECT_ROOT)
-            except ValueError:
-                rel = fp
+            rel = _display_path(fp, root)
             for lineno, line in enumerate(text.splitlines(), 1):
                 if rx.search(line):
                     if len(matches) >= max_results:
@@ -337,14 +358,14 @@ class SearchFilesTool(BaseTool):
 
 
 class FindFilesInput(BaseModel):
-    pattern: str = Field(description="Glob pattern relative to the project root, e.g. 'myhernes/**/*.py' or '**/*.tsx'")
+    pattern: str = Field(description="Glob pattern relative to the workspace root, e.g. 'myhernes/**/*.py' or '**/*.tsx'")
     max_results: int = Field(default=50, ge=1, le=500, description="Max paths to return")
 
 
 class FindFilesTool(BaseTool):
     name: str = "find_files"
     description: str = (
-        "Find files in the project by glob pattern (like 'find -name' or VS Code Explorer). "
+        "Find files in the workspace by glob pattern (like 'find -name' or VS Code Explorer). "
         "Sorted by most recently modified. e.g. 'myhernes/**/*.py' or '**/*.test.*'. "
         "Skips dependencies and caches."
     )
@@ -352,19 +373,22 @@ class FindFilesTool(BaseTool):
 
     def _run(self, pattern: str, max_results: int = 50) -> str:
         out: list[tuple[float, str]] = []
-        glob_path = Path(pattern)
+        try:
+            root, glob_path = _workspace_target(pattern)
+        except PermissionError:
+            raise ToolException("Path is restricted or inaccessible.") from None
         if (not glob_path.parts or glob_path.anchor or ".." in glob_path.parts
                 or len(glob_path.parts) > 32 or glob_path.parts.count("**") > 1):
-            raise ToolException("Use a relative glob inside the project.")
-        for fp in _iter_project_files(_PROJECT_ROOT, include_dirs=True):
-            relative = fp.relative_to(_PROJECT_ROOT)
+            raise ToolException("Use a relative glob inside the workspace.")
+        for fp in _iter_workspace_files(root, root, include_dirs=True):
+            relative = fp.relative_to(root)
             if not _matches_glob(relative.parts, glob_path.parts):
                 continue
             try:
                 mtime = fp.lstat().st_mtime
             except OSError:
                 mtime = 0.0
-            out.append((mtime, str(fp.relative_to(_PROJECT_ROOT))))
+            out.append((mtime, str(_display_path(fp, root))))
         if not out:
             return f"(no files match {pattern!r})"
         out.sort(reverse=True)                      # most recent first

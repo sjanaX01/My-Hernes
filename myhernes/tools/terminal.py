@@ -6,6 +6,7 @@ from langchain_core.tools import BaseTool, ToolException
 from config import ROOT_DIR, Settings
 from myhernes.tools.utils import registry
 from myhernes.tools.utils.approval import Approver
+from myhernes.tools.utils.context import current_tool_context
 from myhernes.tools.utils.shell import StatelessShell, truncate
 from langchain_core.tools.base import ArgsSchema
 
@@ -21,7 +22,7 @@ def ask_user(command: str) -> bool:
 
 # Tool schema 
 class TerminalInput(BaseModel):
-    command: str = Field(description="Shell command to run. Must be non-interactive.")
+    command: str = Field(min_length=1, description="Shell command to run. Must be non-interactive.")
     timeout: int = Field(default=30, ge=1, le=600, description="Timeout in seconds")
 
 
@@ -38,9 +39,16 @@ class TerminalTool(BaseTool):
     approver: Callable[[str], bool] | None = Field(
         default_factory=lambda: Approver(ask_user, mode=Settings.approval),
     )
+    workspace_approver: Callable[[str], bool] | None = Field(default=None, exclude=True)
 
     def _run(self, command: str, timeout: int = 30) -> str:
-        if self.approver is None or not self.approver(command):
+        context = current_tool_context()
+        approver = self.approver
+        if context and context.workspace:
+            approver = self.workspace_approver
+            if approver is None:
+                raise ToolException("Host shell commands are unavailable in an isolated agent workspace.")
+        if approver is None or not approver(command):
             raise ToolException("Command requires explicit user approval. Do not retry it.")
 
         r = self.shell.run(command, timeout=timeout)

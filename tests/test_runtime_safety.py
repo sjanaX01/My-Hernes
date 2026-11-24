@@ -28,7 +28,7 @@ class RuntimeSafetyTests(unittest.TestCase):
     def test_default_registry_only_exposes_allowlisted_tools(self):
         tools = safe_default_registry()
         self.assertEqual({tool.name for tool in tools.all()}, {
-            "read_file", "list_dir", "search_files", "find_files", "web_search_tool", "web_fetch",
+            "read_file", "list_dir", "search_files", "find_files", "web_search_tool", "web_fetch", "conversation_history",
         })
         with self.assertLogs(level="WARNING"):
             self.assertEqual(call(tools, "terminal", command="example").status, "error")
@@ -127,7 +127,8 @@ class RuntimeSafetyTests(unittest.TestCase):
         self.assertNotIn("EXAMPLE_API_KEY", env)
 
     def test_runtime_error_event_hides_provider_details(self):
-        session = Mock(name="session", messages=[], provider_id="test", model="test")
+        session = Mock(name="session", messages=[], provider_id="test", model="test", agent_id=None,
+                       compacted_through=0, context_summary="")
         session.name = "Test session"
         provider = Mock()
         provider.stream.side_effect = RuntimeError("private provider diagnostic")
@@ -142,7 +143,8 @@ class RuntimeSafetyTests(unittest.TestCase):
         session.save_session.assert_not_called()
 
     def test_runtime_stops_at_round_limit(self):
-        session = Mock(name="session", messages=[], provider_id="test", model="test")
+        session = Mock(name="session", messages=[], provider_id="test", model="test", agent_id=None,
+                       compacted_through=0, context_summary="")
         session.name = "Test session"
         provider = Mock()
         provider.stream.side_effect = lambda *args, **kwargs: iter([AIMessageChunk(

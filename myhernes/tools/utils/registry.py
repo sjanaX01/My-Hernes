@@ -41,9 +41,11 @@ class ToolRegistry:
         return ToolMessage(content=content, tool_call_id=call["id"], name=call["name"], status=status)
 
 
+HOST_ONLY_TOOL_NAMES = frozenset({"terminal", "git_status", "git_diff", "git_log", "git_commit"})
+
 SAFE_DEFAULT_TOOL_NAMES = (
     "read_file", "list_dir", "search_files", "find_files",
-    "web_search_tool", "web_fetch",
+    "web_search_tool", "web_fetch", "conversation_history",
 )
 
 registry = ToolRegistry()

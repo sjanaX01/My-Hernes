@@ -9,7 +9,7 @@ from langchain_core.tools import tool
 from config import Settings
 from myhernes.core.agent import AIAgent
 from myhernes.providers.base import ChatProvider
-from myhernes.session import ChatSession, load_session
+from myhernes.core.session import ChatSession, load_session
 from myhernes.tools.utils.registry import ToolRegistry
 from myhernes.utils.chat_schema import chat_event
 

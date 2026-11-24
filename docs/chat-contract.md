@@ -12,12 +12,26 @@ browser stores the appearance preference; it does not persist conversation histo
 | `GET /v1/providers?refresh=true` | Refresh provider catalogs; failures are isolated per provider |
 | `GET /v1/sessions` | Paginated conversation summaries with search and sorting |
 | `GET /v1/sessions/{id}` | Selected provider/model and structured message history |
+| `PUT /v1/agents/{id}/primary-session` | Open or initialize the bot's persistent primary thread |
+| `POST /v1/agents/{id}/sessions` | Save a new empty conversation for the bot |
+| `POST /v1/sessions/{id}/branch` | Create a session from the transcript through `message_id`, inclusive |
+| `POST /v1/sessions/{id}/compact` | Summarize earlier turns for future model calls |
 | `PATCH /v1/sessions/{id}/model` | Persist a conversation's model selection without generating |
 | `POST /v1/completion/stream` | Stream an agent turn |
 
 Completion requests contain `id` (user message ID), `content`, nullable `session_id`,
 `provider_id`, `model_id`, and optional `thinking_effort` (`low`, `medium`, `high`).
 Invalid sessions or provider selections return HTTP errors before streaming starts.
+
+The workspace opens the selected bot's primary thread. **New Chat** and `/new`
+save independent sessions. **Branch** copies the selected message and earlier
+history into a new session for the same bot. Existing conversations stay in the
+bot's Sessions list. API callers can continue generating and retrying new chats
+with a nullable `session_id` or pass the primary thread's ID explicitly.
+
+Compaction runs automatically as estimated input exceeds 85% of the input budget,
+or on demand through `/compact` or **Compact context**. It stores a summary for
+the model and retains the full transcript for reading and branching.
 
 `content` is an ordered list of validated blocks. For example:
 
@@ -60,6 +74,12 @@ TypeScript client. The event sequence is:
 4. `message_complete`: the canonical structured message, including tool results.
 5. Repeat steps 2–4 for additional tool rounds.
 6. `turn_complete`: the turn has been saved, followed by `data: [DONE]`.
+
+A local stream can emit `terminal_approval` before `tool_start` for an agent
+with `terminal` enabled. The event gives the session ID, approval ID, command,
+working directory, and command timeout. The workspace answers once with
+`POST /v1/sessions/{id}/terminal-approvals/{approval_id}` and `{"approved":true}`
+or `{"approved":false}`. An unanswered request expires after 90 seconds.
 
 `error` means generation failed. Partial messages are rolled back and the frontend
 reconciles against stored history. `step_limit` reports the agent's existing step

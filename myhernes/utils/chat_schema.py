@@ -43,6 +43,9 @@ class SessionHistory(BaseModel):
     provider_id: str
     model: str
     agent_id: str | None = None
+    model_override: bool = True
+    is_primary: bool = False
+    branched_from: dict[str, str] | None = None
     messages: list[ChatMessage]
 
 
@@ -58,6 +61,7 @@ class SelectionData(EventData):
 class SessionData(SelectionData):
     session_id: str
     agent_id: str | None = None
+    model_override: bool = True
 
 
 class MessageStartData(SelectionData):
@@ -74,6 +78,14 @@ class ToolStartData(EventData):
     id: str
     name: str
     args: dict[str, Any]
+
+
+class TerminalApprovalData(EventData):
+    session_id: str
+    approval_id: str
+    command: str
+    cwd: str
+    timeout: int
 
 
 class ToolEndData(EventData):
@@ -106,6 +118,7 @@ EVENT_DATA = {
     "session": SessionData, "message_start": MessageStartData,
     "text_delta": DeltaData, "reasoning_delta": DeltaData,
     "tool_start": ToolStartData, "tool_end": ToolEndData,
+    "terminal_approval": TerminalApprovalData,
     "message_complete": MessageCompleteData, "turn_complete": TurnCompleteData,
     "step_limit": StepLimitData, "error": ErrorData,
 }
@@ -127,6 +140,10 @@ def message_text(content: Any) -> str:
             if isinstance(block, str) or isinstance(block, dict) and block.get("type") == "text"
         )
     return "" if content is None else str(content)
+
+
+def chat_message_id(message: BaseMessage, index: int) -> str:
+    return message.id or f"msg-{index}"
 
 
 def chat_messages(messages: list[BaseMessage]) -> list[ChatMessage]:
@@ -174,7 +191,7 @@ def chat_messages(messages: list[BaseMessage]) -> list[ChatMessage]:
             calls[step.id] = step
             parts.append(step)
         rows.append(ChatMessage(
-            id=message.id or f"msg-{index}",
+            id=chat_message_id(message, index),
             role="user" if message.type == "human" else "assistant",
             content="".join(part.text for part in parts if part.type == "text") if message.type == "human" else message_text(message.content),
             parts=parts,

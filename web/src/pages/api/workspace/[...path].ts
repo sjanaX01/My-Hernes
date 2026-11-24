@@ -51,7 +51,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       body: method === "GET" || !req.body ? undefined : JSON.stringify(req.body),
     });
     res.statusCode = response.status;
-    for (const header of ["content-type", "retry-after", "x-accel-buffering", "x-myhernes-turn"]) {
+    if (response.headers.get("content-type")?.startsWith("text/event-stream")) {
+      res.setHeader("Cache-Control", "no-store, no-transform");
+    }
+    for (const header of ["content-type", "content-disposition", "x-content-type-options", "retry-after", "x-accel-buffering", "x-myhernes-turn"]) {
       const value = response.headers.get(header);
       if (value) res.setHeader(header, value);
     }

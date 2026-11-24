@@ -58,6 +58,28 @@ class AgentPersistenceTests(unittest.TestCase):
         self.assertEqual(main.load_agents(path=self.path), [])
         self.assertFalse(self.path.exists())
 
+    def test_registry_seeds_once_preserves_old_profiles_and_saves_default(self):
+        legacy = {"id": "myhernes-default", "name": "Existing agent", "provider": "local_test",
+                  "model": "old-model", "tools": []}
+        self.path.write_text(json.dumps({"agent": [legacy], "custom": "kept"}), encoding="utf-8")
+        with patch("main.get_provider", side_effect=AssertionError("Registry must load without providers")):
+            initialized = main.read_agent_registry(path=self.path)
+            built_in = initialized["built_in_agent_id"]
+            self.assertNotEqual(built_in, legacy["id"])
+            self.assertEqual(initialized["default_agent_id"], built_in)
+            self.assertEqual(initialized["agent"][0], legacy)
+            self.assertEqual(initialized["custom"], "kept")
+            self.assertEqual(main.read_agent_registry(path=self.path), initialized)
+
+            self.assertEqual(main.set_default_agent(legacy["id"], path=self.path), legacy["id"])
+            selected = main.read_agent_registry(path=self.path)
+            self.assertEqual(selected["default_agent_id"], legacy["id"])
+            self.assertEqual(selected["built_in_agent_id"], built_in)
+            self.assertEqual(selected["agent"], initialized["agent"])
+            with self.assertRaises(KeyError):
+                main.set_default_agent("missing", path=self.path)
+            self.assertEqual(main.read_agent_registry(path=self.path), selected)
+
     def test_bad_storage_is_not_overwritten(self):
         for content in ('{bad json', '{"agent": {}}', '[]'):
             with self.subTest(content=content):

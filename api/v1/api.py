@@ -1,46 +1,60 @@
 from base64 import b64decode
 from binascii import Error as Base64Error
 from pathlib import Path
+from urllib.parse import quote
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 import json
 import logging
+import sqlite3
 from datetime import datetime
 from typing import Literal, Type
 
 from langchain_core.messages import HumanMessage
 import time
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
 from hashlib import sha256
 from threading import Lock
 
-from fastapi import FastAPI, HTTPException, Depends, Query
+from fastapi import FastAPI, HTTPException, Depends, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from api.v1 import codex_auth, google_auth
-from api.v1 import session_catalog
+from api.v1 import session_catalog, terminal_approval
 from api.v1.access import WorkspaceAccess, CallbackLogFilter, workspace_token
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from starlette.concurrency import iterate_in_threadpool
 
 from config import Settings as st
 from main import (
-    AGENT_PROFILE_LOCK, DuplicateAgentId, agent_from_profile, create_agent as build_agent,
-    read_agent_profile, read_agent_profiles, update_agent_profile,
+    AGENT_PROFILE_LOCK, BuiltInAgentDeletion, DuplicateAgentId, agent_from_profile, create_agent as build_agent,
+    delete_agent_profile,
+    read_agent_profile, read_agent_profiles, read_agent_registry, set_default_agent, update_agent_profile,
 )
 from myhernes.core.agent import AIAgent
+from myhernes.core.context import ContextLimitExceeded
 from myhernes.utils.chat_schema import ChatMessage, SessionHistory, chat_event, chat_messages
 from myhernes.providers.base import ChatProvider
 from myhernes.providers.registry import provider_registry
 from myhernes.utils.user_message import UserContent, build_human_message, MAX_MESSAGE_BYTES
 
-from myhernes.session import ChatSession, load_session, session_turn_lock
+from myhernes.core.session import (
+    ChatSession, create_session, load_session, open_primary_session, session_lock, session_turn_lock,
+)
 from fastapi.responses import StreamingResponse
-from myhernes.tools.utils.registry import registry, safe_default_registry
+from myhernes.tools.artifacts import read_artifact
+from myhernes.tools.memory import (
+    MemoryInclusion, MemoryNote, NoteText, add_memory, edit_memory, forget_memory, list_memory,
+)
+from myhernes.tools.terminal import TerminalInput, TerminalTool
+from myhernes.tools.utils.context import AgentWorkspace
+from myhernes.tools.utils.registry import HOST_ONLY_TOOL_NAMES, SAFE_DEFAULT_TOOL_NAMES, registry
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     workspace_token()
+    read_agent_registry()
     yield
 
 
@@ -58,6 +72,7 @@ app = FastAPI(lifespan=lifespan)
 app.add_middleware(WorkspaceAccess, on_connection_change=invalidate_providers)
 app.include_router(google_auth.router)
 app.include_router(codex_auth.router)
+app.include_router(terminal_approval.router)
 logging.getLogger("uvicorn.access").addFilter(CallbackLogFilter())
 
 @app.exception_handler(RequestValidationError)
@@ -121,6 +136,7 @@ class AgentProfileBody(BaseModel):
     identity: str = Field(default="", max_length=4000)
     behavior: str = Field(default="", max_length=4000)
     avatar: AgentAvatar | None = None
+    allow_shared_workspace: bool = False
 
     @field_validator("name", "provider", "model")
     @classmethod
@@ -153,6 +169,34 @@ class AgentResponse(BaseModel):
     identity: str = ""
     behavior: str = ""
     avatar: AgentAvatar | None = None
+    allow_shared_workspace: bool = False
+
+
+class MemoryWriteBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note: NoteText = Field(min_length=1)
+    inclusion: MemoryInclusion = "searchable"
+
+
+class MemoryListResponse(BaseModel):
+    notes: list[MemoryNote]
+    next_offset: int | None
+
+
+class AgentRegistryResponse(BaseModel):
+    agents: list[AgentResponse]
+    default_agent_id: str
+    built_in_agent_id: str
+
+
+class DefaultAgentBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    agent_id: str = Field(min_length=1, max_length=128)
+
+
+class DefaultAgentResponse(BaseModel):
+    default_agent_id: str
+
 
 class MessageBody(BaseModel):
     # Automatically generates a UUID string on the backend if not provided
@@ -199,6 +243,9 @@ class SessionSummary(BaseModel):
     provider_id: str
     model: str
     agent_id: str | None = None
+    is_primary: bool = False
+    last_reply: str | None = None
+    last_reply_at: datetime | None = None
     
 class SessionModelBody(BaseModel):
     provider_id: str = Field(min_length=1)
@@ -223,6 +270,19 @@ class SessionListResponse(BaseModel):
     total: int
 
 
+class SessionPointer(BaseModel):
+    session_id: UUID
+    agent_id: str
+
+
+class BranchBody(BaseModel):
+    message_id: str = Field(min_length=1, max_length=512)
+
+
+class CompactionResponse(BaseModel):
+    compacted: bool
+
+
 def _require_provider(provider_id: str) -> Type[ChatProvider]:
     """Looks up a provider class, turning registry 'unknown provider' errors into 404."""
     try:
@@ -236,6 +296,15 @@ def _validate_model(spec: Type[ChatProvider], model_id: str) -> None:
         raise HTTPException(status_code=422, detail="A model must be selected")
     if spec.models and not spec.has_model(model_id):
         raise HTTPException(404, detail=f"Unknown model '{model_id}' for {spec.name}")
+
+
+def _cached_context_window(provider_id: str, model_id: str) -> int | None:
+    with _providers_lock:
+        catalog = _PROVIDERS_CACHE["data"]
+    for provider in catalog["providers"] if catalog else []:
+        if provider["provider_id"] == provider_id:
+            return next((model.context_window for model in provider["models"] if model.id == model_id), None)
+    return None
 
 
 def _select_model(
@@ -254,6 +323,7 @@ def _select_model(
     session.model = model_id
     try:
         provider = provider_registry.get(provider_id, model_id)
+        session.model_override = True
         session.save_session()
         return provider
     except ValueError as exc:
@@ -284,21 +354,35 @@ def _get_agent_profile(agent_id: str) -> dict:
         raise HTTPException(status_code=500, detail="Agent profiles could not be read") from exc
 
 
+def _agent_registry() -> dict:
+    try:
+        return read_agent_registry()
+    except (OSError, ValueError, TypeError) as exc:
+        logger.exception("Could not read agent registry")
+        raise HTTPException(status_code=500, detail="Agent profiles could not be read") from exc
+
+
 def _completion_agent(
-    data: MessageBody, session: ChatSession | None
+    session: ChatSession | None, *, agent_id: str | None = None,
+    provider_id: str | None = None, model_id: str | None = None, thinking_effort: str | None = None,
+    terminal_permission: terminal_approval.TerminalPermission | None = None,
 ) -> tuple[AIAgent, str, str]:
-    if session is not None and data.agent_id is not None and session.agent_id != data.agent_id:
-        raise HTTPException(status_code=409, detail="Start a new chat to change agents")
-    agent_id = session.agent_id if session is not None else data.agent_id
-    profile = _get_agent_profile(agent_id) if agent_id is not None else None
-    if data.provider_id is not None and data.model_id is not None:
-        provider_id, model_id = data.provider_id, data.model_id
-    elif session is not None:
-        provider_id, model_id = session.provider_id, session.model
-    elif profile is not None:
-        provider_id, model_id = profile["provider"], profile["model"]
+    catalog = _agent_registry()
+    if session is None:
+        agent_id = agent_id or catalog["default_agent_id"]
     else:
-        provider_id, model_id = st.provider, st.model
+        owner_id = session.agent_id or catalog["built_in_agent_id"]
+        if agent_id is not None and agent_id != owner_id:
+            raise HTTPException(status_code=409, detail="Start a new chat to change agents")
+        agent_id = owner_id
+    profile = next((item for item in catalog["agent"] if item["id"] == agent_id), None)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    if provider_id is None or model_id is None:
+        if session is not None and session.model_override:
+            provider_id, model_id = session.provider_id, session.model
+        else:
+            provider_id, model_id = profile["provider"], profile["model"]
     spec = _require_provider(provider_id)
     if not spec.is_configured():
         raise HTTPException(status_code=409, detail=f"{spec.name} is not configured")
@@ -307,7 +391,7 @@ def _completion_agent(
         provider = provider_registry.get(provider_id, model_id)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail="The provider configuration could not be loaded") from exc
-    if profile is not None:
+    try:
         sections = [f"You are {profile['name']}."]
         for field, label in (
             ("description", "Purpose"), ("identity", "Identity"),
@@ -315,30 +399,16 @@ def _completion_agent(
         ):
             if value := (profile.get(field) or "").strip():
                 sections.append(f"{label}:\n{value}")
-        try:
-            agent = agent_from_profile(
-                profile, chat_provider=provider, system_prompt="\n\n".join(sections),
-                reasoning_effort=data.thinking_effort,
-            )
-        except (KeyError, ValueError, TypeError) as exc:
-            logger.exception("Could not construct a saved agent")
-            raise HTTPException(status_code=500, detail="Agent configuration could not be loaded") from exc
-    else:
-        agent = AIAgent(
-            provider=provider, tools=safe_default_registry(), system_prompt=st.system_prompt,
-            reasoning_effort=data.thinking_effort or "low",
+        agent = agent_from_profile(
+            profile, chat_provider=provider, system_prompt="\n\n".join(sections),
+            reasoning_effort=thinking_effort,
+            context_window=_cached_context_window(provider_id, model_id),
+            terminal_approval=terminal_permission,
         )
+    except (AttributeError, KeyError, ValueError, TypeError) as exc:
+        logger.exception("Could not construct a saved agent")
+        raise HTTPException(status_code=500, detail="Agent configuration could not be loaded") from exc
     return agent, provider_id, model_id
-
-
-def _configure_session(
-    session: ChatSession, agent: AIAgent, provider_id: str, model_id: str, agent_id: str | None
-) -> None:
-    session.provider_id = provider_id
-    session.model = model_id
-    session.agent_id = agent_id
-    if agent_id is not None:
-        session.set_system_prompt(agent.system_prompt)
 
 
 @dataclass
@@ -349,9 +419,10 @@ class Turn:
     agent: AIAgent | None
     replies: list[ChatMessage]
     usage: dict | None
+    terminal_permission: terminal_approval.TerminalPermission | None = None
 
 
-def _prepare_turn(data: MessageBody):
+def _prepare_turn(data: MessageBody, request: Request):
     # A client-supplied ID also identifies the first turn when a response is lost
     # before the browser learns the new session ID.
     session_id = str(data.session_id or uuid5(NAMESPACE_URL, "myhernes:chat:" + data.id))
@@ -364,6 +435,10 @@ def _prepare_turn(data: MessageBody):
     try:
         existing = _load_required(session_id) if data.session_id else load_session(session_id)
         session = existing or ChatSession(session_id)
+        if data.agent_id is not None and existing is not None:
+            owner_id = existing.agent_id or _agent_registry()["built_in_agent_id"]
+            if owner_id != data.agent_id:
+                raise HTTPException(status_code=409, detail="Start a new chat to change agents")
         for index, message in enumerate(session.messages):
             if message.type != "human" or message.id != data.id:
                 continue
@@ -382,15 +457,30 @@ def _prepare_turn(data: MessageBody):
         if data.id in session.pending_turns:
             raise HTTPException(409, "This turn was interrupted. Review its effects before sending again.",
                                 headers={"X-MyHernes-Turn": "interrupted"})
-        agent, provider_id, model_id = _completion_agent(data, existing)
-        _configure_session(session, agent, provider_id, model_id, session.agent_id or data.agent_id)
+        terminal_permission = None
+        if request.url.path == "/v1/completion/stream" and st.approval == "ask" and terminal_approval.local_client(request):
+            terminal_permission = terminal_approval.TerminalPermission()
+        agent, provider_id, model_id = _completion_agent(
+            existing, agent_id=data.agent_id, provider_id=data.provider_id, model_id=data.model_id,
+            thinking_effort=data.thinking_effort,
+            terminal_permission=terminal_permission,
+        )
+        session.agent_id = agent.id
+        session.provider_id = provider_id
+        session.model = model_id
+        session.model_override = session.model_override or data.provider_id is not None
+        session.set_system_prompt(agent.system_prompt)
+        try:
+            agent.validate_context(session, human)
+        except ContextLimitExceeded as exc:
+            raise HTTPException(413, str(exc)) from exc
         human.response_metadata["request_fingerprint"] = fingerprint
         # Commit the receipt before any provider or tool call. A crash leaves an
         # ambiguous attempt blocked until the caller chooses a new message ID.
         session.pending_turns[data.id] = fingerprint
         session.save_session()
         del session.pending_turns[data.id]
-        yield Turn(data, session, human, agent, [], None)
+        yield Turn(data, session, human, agent, [], None, terminal_permission)
     finally:
         lock.release()
 
@@ -401,6 +491,8 @@ def get_agent_reply(turn: Turn = Depends(_prepare_turn)):
         try:
             for _ in turn.agent.call_evnets(turn.human, turn.session, userMessage_id=turn.data.id):
                 pass
+        except ContextLimitExceeded as exc:
+            raise HTTPException(413, str(exc)) from exc
         except Exception as exc:
             logger.exception("Chat turn failed")
             raise HTTPException(502, "The provider could not complete this response.") from exc
@@ -413,13 +505,74 @@ def get_agent_reply(turn: Turn = Depends(_prepare_turn)):
     }
 
 
-@app.get("/v1/sessions/{session_id}", response_model=SessionHistory)
-def get_session_history(session_id: UUID):
-    session = _load_required(str(session_id))
+def _session_history(session: ChatSession) -> SessionHistory:
     return SessionHistory(
         session_id=session.id, name=session.name, provider_id=session.provider_id,
-        model=session.model, agent_id=session.agent_id, messages=chat_messages(session.messages),
+        model=session.model, agent_id=session.agent_id, model_override=session.model_override,
+        is_primary=session.is_primary, branched_from=session.branched_from,
+        messages=chat_messages(session.messages),
     )
+
+
+@app.put("/v1/agents/{agent_id}/primary-session", response_model=SessionHistory)
+def get_or_create_primary_session(agent_id: str):
+    profile = _get_agent_profile(agent_id)
+    try:
+        session = open_primary_session(agent_id, profile["provider"], profile["model"])
+    except (OSError, ValueError) as exc:
+        logger.exception("Could not open the primary thread")
+        raise HTTPException(500, "The primary thread could not be opened.") from exc
+    return _session_history(session)
+
+
+@app.post("/v1/agents/{agent_id}/sessions", response_model=SessionPointer, status_code=201)
+def create_agent_session(agent_id: str):
+    profile = _get_agent_profile(agent_id)
+    session = create_session()
+    session.agent_id = agent_id
+    session.provider_id, session.model = profile["provider"], profile["model"]
+    session.save_session()
+    return SessionPointer(session_id=session.id, agent_id=agent_id)
+
+
+@app.get("/v1/sessions/{session_id}", response_model=SessionHistory)
+def get_session_history(session_id: UUID):
+    return _session_history(_load_required(str(session_id)))
+
+
+@app.post("/v1/sessions/{session_id}/branch", response_model=SessionPointer, status_code=201)
+def branch_session(session_id: UUID, data: BranchBody):
+    source = _load_required(str(session_id))
+    agent_id = source.agent_id or _agent_registry()["built_in_agent_id"]
+    try:
+        branch = source.branch(data.message_id, agent_id)
+    except KeyError as exc:
+        raise HTTPException(404, "Message not found in this conversation.") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return SessionPointer(session_id=branch.id, agent_id=agent_id)
+
+
+@app.post("/v1/sessions/{session_id}/compact", response_model=CompactionResponse)
+def compact_session(session_id: UUID):
+    lock = session_turn_lock(str(session_id))
+    if not lock.acquire(blocking=False):
+        raise HTTPException(409, "Another turn is running in this conversation. Retry when it finishes.")
+    try:
+        session = _load_required(str(session_id))
+        if not any(isinstance(message, HumanMessage) for message in session.messages):
+            return CompactionResponse(compacted=False)
+        agent, _, _ = _completion_agent(session)
+        try:
+            compacted = agent.compact_context(session, force=True)
+        except Exception as exc:
+            logger.exception("Manual context compaction failed")
+            raise HTTPException(502, "The provider could not compact this conversation.") from exc
+        if compacted:
+            session.save_session()
+        return CompactionResponse(compacted=compacted)
+    finally:
+        lock.release()
 
 
 @app.patch("/v1/sessions/{session_id}", response_model=SessionRenameResponse)
@@ -440,9 +593,13 @@ def rename_session(session_id: UUID, data: SessionRenameBody):
 def delete_session(session_id: UUID):
     """Permanently delete a conversation, or return 404 if it is missing."""
     with session_turn_lock(str(session_id)):
+        session = _load_required(str(session_id))
+        if session.is_primary:
+            raise HTTPException(409, "The bot's primary thread cannot be deleted.")
         path = SESSION_DIRECTORY / f"{session_id}.json"
         try:
-            path.unlink()
+            with session_lock(str(session_id)):
+                path.unlink()
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail="Session not found") from exc
 
@@ -460,11 +617,12 @@ def stream_agent_reply(turn: Turn = Depends(_prepare_turn)):
     def frame(event_type, payload):
         return f"data: {json.dumps(chat_event(event_type, payload))}\n\n"
 
-    def events():
+    async def events():
         session = turn.session
         try:
             yield frame("session", {"session_id": session.id, "agent_id": session.agent_id,
-                                    "provider_id": session.provider_id, "model": session.model})
+                                    "provider_id": session.provider_id, "model": session.model,
+                                    "model_override": session.model_override})
             if turn.agent is None:
                 for reply in turn.replies:
                     yield frame("message_start", {"message_id": reply.id,
@@ -474,10 +632,27 @@ def stream_agent_reply(turn: Turn = Depends(_prepare_turn)):
                 reply = turn.replies[-1]
                 yield frame("turn_complete", {"message_id": reply.id, "content": reply.content, "usage": turn.usage or {}})
             else:
-                for event in turn.agent.call_evnets(turn.human, session, userMessage_id=turn.data.id):
-                    if event.type == "error":
-                        continue  # The runtime re-raises; emit one public error below.
-                    yield frame(event.type, event.data)
+                terminal = next((tool for tool in turn.agent.tools.all() if isinstance(tool, TerminalTool)), None)
+                permission = turn.terminal_permission
+                with closing(turn.agent.call_evnets(turn.human, session, userMessage_id=turn.data.id)) as stream:
+                    async for event in iterate_in_threadpool(stream):
+                        if event.type == "error":
+                            continue  # The runtime re-raises; emit one public error below.
+                        if terminal is not None and permission is not None and event.type == "tool_start" and event.data["name"] == terminal.name:
+                            try:
+                                args = TerminalInput.model_validate(event.data["args"])
+                            except ValidationError:
+                                args = None  # Tool execution reports invalid arguments through its normal error path.
+                            if args is not None:
+                                with terminal_approval.request_approval(session.id) as (approval_id, pending):
+                                    yield frame("terminal_approval", {
+                                        "session_id": session.id, "approval_id": str(approval_id),
+                                        "command": args.command, "cwd": terminal.shell.cwd, "timeout": args.timeout,
+                                    })
+                                    permission.decision = (args.command, await pending.denial())
+                        yield frame(event.type, event.data)
+        except ContextLimitExceeded as exc:
+            yield frame("error", {"message": str(exc)})
         except Exception:
             logger.exception("Chat stream failed")
             yield frame("error", {"message": "The provider could not complete this response."})
@@ -493,7 +668,8 @@ def get_all_sessions(
     q: str = Query("", max_length=200), agent_id: str | None = Query(None, max_length=128),
     sort: Literal["recent", "oldest", "name"] = "recent",
 ):
-    return session_catalog.list_sessions(SESSION_DIRECTORY, limit, offset, q, agent_id, sort)
+    built_in_id = _agent_registry()["built_in_agent_id"] if agent_id and agent_id != "default" else None
+    return session_catalog.list_sessions(SESSION_DIRECTORY, limit, offset, q, agent_id, sort, built_in_id)
 
 
 from concurrent.futures import ThreadPoolExecutor
@@ -564,7 +740,24 @@ def _validate_agent_tools(tools: list[str] | None) -> None:
 
 @app.get("/v1/tools")
 def get_tools():
-    return {"tools": [{"name": tool.name, "description": tool.description} for tool in registry.all()]}
+    return {"tools": [
+        {"name": tool.name, "description": tool.description,
+         "default_enabled": tool.name in SAFE_DEFAULT_TOOL_NAMES}
+        for tool in registry.all()
+        if tool.name not in HOST_ONLY_TOOL_NAMES or (tool.name == "terminal" and st.approval == "ask")
+    ]}
+
+
+@app.get("/v1/artifacts/{artifact_id}")
+def download_artifact(artifact_id: str):
+    artifact = read_artifact(artifact_id)
+    if artifact is None:
+        raise HTTPException(status_code=404, detail="Artifact not found")
+    return Response(artifact.content, media_type="application/octet-stream", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(artifact.filename, safe=""),
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+    })
 
 
 @app.post("/v1/create_agent", response_model=AgentResponse, status_code=201)
@@ -604,6 +797,103 @@ def update_agent_route(agent_id: str, data: UpdateAgentBody):
     except (OSError, ValueError, KeyError, TypeError) as exc:
         logger.exception("Could not update agent")
         raise HTTPException(status_code=500, detail="Agent could not be updated or saved") from exc
+
+
+@app.delete("/v1/agents/{agent_id}", response_model=DefaultAgentResponse)
+def delete_agent_route(agent_id: str):
+    try:
+        return {"default_agent_id": delete_agent_profile(agent_id)}
+    except BuiltInAgentDeletion as exc:
+        raise HTTPException(409, "The built-in bot cannot be deleted.") from exc
+    except KeyError as exc:
+        raise HTTPException(404, "Agent not found") from exc
+    except (OSError, ValueError, TypeError) as exc:
+        logger.exception("Could not delete agent profile")
+        raise HTTPException(500, "The bot could not be deleted.") from exc
+
+
+@app.get("/v1/agents/{agent_id}/workspace")
+def get_agent_workspace(agent_id: str):
+    profile = _get_agent_profile(agent_id)
+    workspace = AgentWorkspace(agent_id, profile.get("allow_shared_workspace") is True)
+    try:
+        private = workspace.root()
+        shared = workspace.root(shared=True) if workspace.allow_shared else None
+    except OSError as exc:
+        logger.exception("Could not open agent workspace")
+        raise HTTPException(500, "Could not open the agent workspace") from exc
+    return {"private_path": str(private), "shared_path": str(shared) if shared else None}
+
+
+@app.get("/v1/agents/{agent_id}/memory", response_model=MemoryListResponse)
+def get_agent_memory(
+    agent_id: str, q: str = Query("", max_length=250),
+    limit: int = Query(8, ge=1, le=8), offset: int = Query(0, ge=0, le=500),
+):
+    _get_agent_profile(agent_id)
+    try:
+        notes, next_offset = list_memory(agent_id, q.strip(), limit, offset)
+    except (OSError, sqlite3.Error) as exc:
+        logger.exception("Could not read agent memory")
+        raise HTTPException(500, "Could not read agent memory") from exc
+    return MemoryListResponse(notes=notes, next_offset=next_offset)
+
+
+@app.post("/v1/agents/{agent_id}/memory", response_model=MemoryNote, status_code=201)
+def create_agent_memory(agent_id: str, data: MemoryWriteBody):
+    _get_agent_profile(agent_id)
+    try:
+        return add_memory(agent_id, data.note, data.inclusion)
+    except OverflowError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (OSError, sqlite3.Error) as exc:
+        logger.exception("Could not save agent memory")
+        raise HTTPException(500, "Could not save agent memory") from exc
+
+
+@app.patch("/v1/agents/{agent_id}/memory/{note_id}", response_model=MemoryNote)
+def update_agent_memory(agent_id: str, note_id: str, data: MemoryWriteBody):
+    _get_agent_profile(agent_id)
+    try:
+        note = edit_memory(agent_id, note_id, data.note, data.inclusion)
+    except (OSError, sqlite3.Error) as exc:
+        logger.exception("Could not update agent memory")
+        raise HTTPException(500, "Could not update agent memory") from exc
+    if note is None:
+        raise HTTPException(404, "Memory note not found")
+    return note
+
+
+@app.delete("/v1/agents/{agent_id}/memory/{note_id}", status_code=204)
+def delete_agent_memory(agent_id: str, note_id: str):
+    _get_agent_profile(agent_id)
+    try:
+        deleted = forget_memory(agent_id, note_id)
+    except (OSError, sqlite3.Error) as exc:
+        logger.exception("Could not remove agent memory")
+        raise HTTPException(500, "Could not remove agent memory") from exc
+    if not deleted:
+        raise HTTPException(404, "Memory note not found")
+
+
+@app.get("/v1/agent-registry", response_model=AgentRegistryResponse)
+def get_agent_registry():
+    catalog = _agent_registry()
+    return AgentRegistryResponse(
+        agents=catalog["agent"], default_agent_id=catalog["default_agent_id"],
+        built_in_agent_id=catalog["built_in_agent_id"],
+    )
+
+
+@app.put("/v1/agent-registry/default", response_model=DefaultAgentResponse)
+def update_default_agent(data: DefaultAgentBody):
+    try:
+        return {"default_agent_id": set_default_agent(data.agent_id)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Agent not found") from exc
+    except (OSError, ValueError, TypeError) as exc:
+        logger.exception("Could not save default agent")
+        raise HTTPException(status_code=500, detail="Default agent could not be saved") from exc
 
 
 @app.get("/v1/load_agents", response_model=list[AgentResponse])

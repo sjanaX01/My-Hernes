@@ -4,3 +4,6 @@ from myhernes.tools.git_tools import *
 from myhernes.tools.web import *
 from myhernes.tools.terminal import *
 from myhernes.tools.plan import *
+from myhernes.tools.artifacts import *
+from myhernes.tools.delegation import *
+from myhernes.tools.history import *
