@@ -9,6 +9,8 @@ import type { ModelSelection, ProvidersResponse } from "@/lib/api";
 
 const FAVORITES_STORAGE = "myhernes.starred-models";
 const FAVORITES_EVENT = "myhernes:starred-models";
+const emptyFavorites = () => "[]";
+const subscribeNoFavorites = () => () => {};
 
 function favoritesSnapshot() {
   try { return localStorage.getItem(FAVORITES_STORAGE) || "[]"; }
@@ -38,15 +40,16 @@ function subscribeFavorites(callback: () => void) {
   };
 }
 
-export default function ModelPicker({ catalog, selection, disabled = false, loading, error, onSelect, onRefresh, triggerLabel }: {
+export default function ModelPicker({ catalog, selection, disabled = false, loading = false, error = "", onSelect, onRefresh, triggerLabel, preview = false }: {
   catalog: ProvidersResponse | null;
   selection: ModelSelection | null;
   disabled?: boolean;
-  loading: boolean;
-  error: string;
+  loading?: boolean;
+  error?: string;
   onSelect: (selection: ModelSelection) => void | boolean | Promise<void | boolean>;
-  onRefresh: () => void;
+  onRefresh?: () => void;
   triggerLabel?: string;
+  preview?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [browsingProvider, setBrowsingProvider] = useState<string | null>(null);
@@ -56,7 +59,11 @@ export default function ModelPicker({ catalog, selection, disabled = false, load
   const [actionError, setActionError] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const choosingRef = useRef(false);
-  const rawFavorites = useSyncExternalStore(subscribeFavorites, favoritesSnapshot, () => "[]");
+  const rawFavorites = useSyncExternalStore(
+    preview ? subscribeNoFavorites : subscribeFavorites,
+    preview ? emptyFavorites : favoritesSnapshot,
+    emptyFavorites,
+  );
   const favorites = useMemo(() => new Set(parseFavorites(rawFavorites)), [rawFavorites]);
   const providers = catalog?.providers.filter(item => item.configured) ?? [];
   const selectedProvider = catalog?.providers.find(item => item.provider_id === selection?.provider_id);
@@ -130,7 +137,7 @@ export default function ModelPicker({ catalog, selection, disabled = false, load
           <header className="flex h-12 shrink-0 items-center gap-2 px-3.5">
             <PopoverTitle className="min-w-0 flex-1 truncate text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{starredView ? "Starred models" : provider?.name ?? "Models"}</PopoverTitle>
             <span className="text-[11px] text-muted-foreground">{models.length}</span>
-            <button type="button" aria-label="Refresh models" disabled={loading || disabled || choosing} onClick={onRefresh} className="rounded-md p-1.5 text-muted-foreground hover:bg-accent disabled:opacity-40"><RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} /></button>
+            <button type="button" aria-label="Refresh models" disabled={!onRefresh || loading || disabled || choosing} onClick={onRefresh} className="rounded-md p-1.5 text-muted-foreground hover:bg-accent disabled:opacity-40"><RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} /></button>
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto scrollbar-none px-2 pb-2 [&::-webkit-scrollbar]:hidden">
             {loading && <p role="status" className="px-2 py-5 text-xs text-muted-foreground">Loading models…</p>}
@@ -167,7 +174,7 @@ export default function ModelPicker({ catalog, selection, disabled = false, load
                   <button
                     type="button"
                     aria-label={`${starred ? "Unstar" : "Star"} ${model.name}`}
-                    aria-pressed={starred} onClick={() => toggleFavorite(next)}
+                    aria-pressed={starred} disabled={preview} onClick={preview ? undefined : () => toggleFavorite(next)}
                     className={`shrink-0 rounded-md p-1.5 transition-opacity hover:bg-muted focus-visible:opacity-100 ${starred ? "text-amber-400" : "text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"}`}>
                     <Star className={`size-3.5 ${starred ? "fill-current" : ""}`} />
                   </button>

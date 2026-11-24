@@ -67,7 +67,7 @@ class WorkspaceRequestError extends Error {
   }
 }
 
-export async function request(path: string, init?: RequestInit): Promise<Response> {
+async function request(path: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   headers.set("X-MyHernes-Client", "workspace");
   const response = await fetch("/api/workspace" + path, { cache: "no-store", ...init, headers });
@@ -104,10 +104,6 @@ export async function fetchSessions(signal?: AbortSignal): Promise<{ sessions: S
   }
   return { sessions: [...sessions.values()], total: first.total };
 }
-export async function fetchAgents(signal?: AbortSignal): Promise<Agent[]> {
-  return (await request("/v1/load_agents", { signal })).json();
-}
-
 export async function fetchAgentRegistry(signal?: AbortSignal): Promise<AgentRegistry> {
   try {
     return (await request("/v1/agent-registry", { signal })).json();

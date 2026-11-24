@@ -42,6 +42,7 @@ class ProviderRegistry:
 
     
     def _ensure_loaded(self) -> None:
+        from .auth import google_cloud  # noqa: F401
         from . import (  # noqa: F401
             anthropic,
             azure_openai,
@@ -49,7 +50,6 @@ class ProviderRegistry:
             cohere,
             fireworks,
             gemini,
-            google_cloud,
             groq,
             mistral,
             nvidia,

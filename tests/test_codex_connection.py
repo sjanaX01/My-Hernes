@@ -18,8 +18,8 @@ from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 
 from api.v1.codex_auth import router
-from myhernes.providers import codex_session as auth
-from myhernes.providers import credential_store
+from myhernes.providers.auth import codex_session as auth
+from myhernes.providers.auth import credential_store
 from myhernes.providers.codex import CodexProvider
 
 

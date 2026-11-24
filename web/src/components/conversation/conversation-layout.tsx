@@ -6,7 +6,7 @@ import { SidebarInset } from "@/components/ui/sidebar";
 
 export function ConversationLayout({ children }: { children: ReactNode }) {
   return (
-    <div className="relative flex h-full min-h-0 w-full overflow-hidden [&_[data-slot=sidebar-container]]:absolute [&_[data-slot=sidebar-container]]:h-full">
+    <div className="relative flex h-full min-h-0 w-full overflow-hidden **:data-[slot=sidebar-container]:absolute **:data-[slot=sidebar-container]:h-full">
       <ConversationSidebar />
       <SidebarInset className="h-full min-h-0 min-w-0 overflow-hidden">
         {children}

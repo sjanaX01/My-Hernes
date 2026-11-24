@@ -11,8 +11,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
-from myhernes.providers.credential_store import read_record, write_record
-from myhernes.providers.google_cloud import lock, settings, SCOPE, TOKEN_URL
+from myhernes.providers.auth.credential_store import read_record, write_record
+from myhernes.providers.auth.google_cloud import lock, settings, SCOPE, TOKEN_URL
 from myhernes.providers.anthropic import AnthropicProvider
 
 router = APIRouter(prefix="/v1/connections")

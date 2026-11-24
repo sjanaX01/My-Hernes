@@ -4,9 +4,9 @@ from threading import RLock
 from google.oauth2.credentials import Credentials
 from langchain_google_genai import ChatGoogleGenerativeAI
 
-from .base import ChatProvider, ModelInfo
+from ..base import ChatProvider, ModelInfo
 from .credential_store import read_record
-from .registry import register
+from ..registry import register
 
 SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 TOKEN_URL = "https://oauth2.googleapis.com/token"

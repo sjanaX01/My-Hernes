@@ -8,5 +8,13 @@ async function SectionPage({ params }: { params: Promise<{ section: string }> })
 }
 
 export default function WorkspaceSectionPage({ params }: { params: Promise<{ section: string }> }) {
-  return <Suspense fallback={null}><SectionPage params={params} /></Suspense>;
+  return (
+    <Suspense fallback={null}>
+      {/* <SectionPage params={params} /> */}
+      <div className="flex justify-center items-center w-full h-full">
+
+      Comming Soon ...
+      </div>
+    </Suspense>
+  )
 }

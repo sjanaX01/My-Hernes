@@ -5,8 +5,8 @@
       "name": "Nimu",
       "title": "Hellow you are a testing agent",
       "description": "This is a test description",
-      "provider": "google_genai",
-      "model": "gemini-3.8-flash-lite",
+      "provider": "nvidia",
+      "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
       "tools": [
         "read_file",
         "list_dir",
@@ -36,7 +36,7 @@
     },
     {
       "id": "e43a955a",
-      "name": "Test Agent 2",
+      "name": "Riyuk",
       "title": "Hellow you are a testing agent 2",
       "description": "This is a test description 2",
       "provider": "google_genai",
@@ -59,7 +59,43 @@
         "plan"
       ],
       "system_prompt": "You are a helpful assistant.",
-      "reasoning_effort": "medium"
+      "reasoning_effort": "medium",
+      "identity": "",
+      "behavior": "",
+      "avatar": {
+        "color": "#dc55a4",
+        "symbol": "shape:kite",
+        "image": null
+      },
+      "allow_shared_workspace": false
+    },
+    {
+      "id": "myhernes-default",
+      "name": "MyHernes",
+      "title": "",
+      "description": "",
+      "provider": "google_genai",
+      "model": "gemini-3.8-flash-lite",
+      "tools": [
+        "read_file",
+        "list_dir",
+        "search_files",
+        "find_files",
+        "web_search_tool",
+        "web_fetch"
+      ],
+      "system_prompt": "You are a helpful assistant.",
+      "reasoning_effort": "low",
+      "identity": "",
+      "behavior": "",
+      "avatar": {
+        "color": "#ac3558",
+        "symbol": "shape:cloud",
+        "image": null
+      },
+      "allow_shared_workspace": false
     }
-  ]
+  ],
+  "built_in_agent_id": "myhernes-default",
+  "default_agent_id": "0b07a669"
 }

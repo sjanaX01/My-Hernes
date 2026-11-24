@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from myhernes.providers import codex_session as session
+from myhernes.providers.auth import codex_session as session
 
 
 def require_local(request: Request) -> None:

@@ -4,7 +4,6 @@ import { Suspense, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Bot, Settings2, Sparkles } from "lucide-react";
-import { ConversationHeaderActions } from "@/components/conversation/conversation-header-actions";
 import { ConversationWorkspace } from "@/components/conversation/conversation-workspace";
 import { SettingsDialogProvider, useOpenSettings } from "@/components/settings/settings-provider";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
@@ -52,15 +51,10 @@ function WorkspaceNavigation() {
 
 function WorkspaceHeader({ isConversation }: { isConversation: boolean }) {
   return (
-    <header className="flex min-h-12 w-full shrink-0 items-center justify-between gap-1">
+    <header className="flex min-h-10 w-full shrink-0 items-center justify-between gap-1">
       <div className="flex min-w-0 items-center gap-2 px-1 sm:gap-3 sm:px-4">
         {isConversation && <SidebarTrigger className="shrink-0 text-muted-foreground" />}
-        <Link href="/" className={`min-w-0 items-center gap-2 text-sm font-semibold ${isConversation ? "hidden md:flex" : "flex"}`}>
-          <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-emerald-500" />
-          <span className="truncate">MyHernes</span>
-        </Link>
       </div>
-      {isConversation && <ConversationHeaderActions />}
     </header>
   );
 }

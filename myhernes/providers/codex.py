@@ -6,7 +6,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, mess
 from langchain_core.tools import BaseTool
 from langchain_openai import ChatOpenAI
 
-from . import codex_session
+from .auth import codex_session
 from .base import ChatProvider, ModelInfo
 from .registry import register
 

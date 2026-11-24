@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.v1 import google_auth as routes
-from myhernes.providers.google_cloud import VertexProvider
+from myhernes.providers.auth.google_cloud import VertexProvider
 
 
 class ConnectionTests(TestCase):
@@ -17,7 +17,7 @@ class ConnectionTests(TestCase):
             self.records[name] = data.copy()
 
         store = lambda name: self.records.get(name, {}).copy()
-        for module in [routes, "myhernes.providers.google_cloud", "myhernes.providers.anthropic"]:
+        for module in [routes, "myhernes.providers.auth.google_cloud", "myhernes.providers.anthropic"]:
             if module is routes:
                 self.enterContext(patch.object(routes, "write_record", side_effect=save))
                 self.enterContext(patch.object(routes, "read_record", side_effect=store))
@@ -48,7 +48,7 @@ class ConnectionTests(TestCase):
             self.assertIn("code_verifier", post.call_args.kwargs["data"])
             self.assertEqual(self.client.get(callback, params=dict(state=state, code="example")).status_code, 400)
         self.assertEqual([m.id for m in VertexProvider.get_available_models()], ["gemini-test"])
-        with patch("myhernes.providers.google_cloud.ChatGoogleGenerativeAI") as chat:
+        with patch("myhernes.providers.auth.google_cloud.ChatGoogleGenerativeAI") as chat:
             VertexProvider("gemini-test").get_model()
             self.assertTrue(chat.call_args.kwargs["vertexai"])
             self.assertEqual(chat.call_args.kwargs["project"], "example-project")

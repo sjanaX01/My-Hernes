@@ -26,7 +26,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       className={`${geistSans.variable} ${geistMono.variable} dark h-full antialiased`}
     >
       <head>
-        <script dangerouslySetInnerHTML={{ __html: `try { const theme = localStorage.getItem("myhernes.theme"); document.documentElement.classList.toggle("dark", theme === "system" ? matchMedia("(prefers-color-scheme: dark)").matches : theme !== "light"); } catch {}` }} />
+        <script dangerouslySetInnerHTML={{ __html: `try { document.documentElement.classList.toggle("dark", localStorage.getItem("myhernes.theme") !== "light"); } catch {}` }} />
       </head>
       <body className="m-0 h-svh overflow-hidden">
         <WorkspaceShell>{children}</WorkspaceShell>
