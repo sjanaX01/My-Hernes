@@ -28,7 +28,8 @@ class CodexAccountTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)/"credentials"
-        self.enterContext(patch.object(credential_store, "_directory", return_value=root))
+        self.enterContext(patch.object(credential_store.config, "directory", root))
+        self.enterContext(patch.object(credential_store, "_legacy_directory", return_value=root / "legacy"))
         self.enterContext(patch.object(auth, "_attempts", {}))
         app = FastAPI()
         app.include_router(router)
@@ -70,7 +71,7 @@ class CodexAccountTests(unittest.TestCase):
         self.assertEqual(auth.access_token(), "test-token")
         if os.name == "nt":
             import win32security
-            info = win32security.GetNamedSecurityInfo(str(credential_store._path("codex")),
+            info = win32security.GetNamedSecurityInfo(str(credential_store.config.config_file),
                 win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION | win32security.OWNER_SECURITY_INFORMATION)
             acl = info.GetSecurityDescriptorDacl()
             self.assertEqual(acl.GetAceCount(), 1)

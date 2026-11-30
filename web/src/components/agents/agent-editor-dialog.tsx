@@ -23,7 +23,6 @@ const avatarSymbols = [
   ["🧭", "Compass"], ["🎨", "Palette"], ["📚", "Books"],
 ];
 const effortLevels: EffortLevel[] = ["low", "medium", "high"];
-const hostTools = new Set(["terminal", "git_commit", "git_diff", "git_log", "git_status"]);
 const avatarTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 function defaultSelection(catalog: ProvidersResponse | null): ModelSelection | null {
@@ -126,7 +125,6 @@ function AgentEditorForm({ agent, nameInputRef, onSaved }: {
   const [toolCatalog, setToolCatalog] = useState<AgentTool[] | null>(null);
   const [customTools, setCustomTools] = useState<string[] | null>(agent?.tools ?? null);
   const [catalogError, setCatalogError] = useState("");
-  const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [readingAvatar, setReadingAvatar] = useState(false);
@@ -142,7 +140,7 @@ function AgentEditorForm({ agent, nameInputRef, onSaved }: {
       if (!controller.signal.aborted) setCatalogError(reason instanceof Error ? reason.message : "Could not load models and tools.");
     });
     return () => controller.abort();
-  }, [revision]);
+  }, []);
 
   const selected = selection ?? defaultSelection(catalog);
   const tools = customTools ?? toolCatalog?.filter(tool => tool.default_enabled).map(tool => tool.name) ?? [];
@@ -190,8 +188,8 @@ function AgentEditorForm({ agent, nameInputRef, onSaved }: {
       <div className="flex min-h-12 min-w-0 items-center justify-between gap-3 rounded-lg border border-input bg-muted/40 px-3.5 [&>button]:rounded-md [&>button]:text-sm [&>button]:font-medium [&>button]:text-foreground">
         <span className="text-sm">Model</span>
         <ModelPicker catalog={catalog} selection={selected} disabled={saving}
-          loading={!catalog && !catalogError} error={catalogError} onSelect={setSelection}
-          onRefresh={() => { setCatalogError(""); setRevision(value => value + 1); }} />
+          loading={!catalog && !catalogError} error={catalogError}
+          onSelect={(provider, model) => setSelection({ provider_id: provider.provider_id, model: model.id })} />
       </div>
       <details className="group/advanced">
         <summary className="mx-auto flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
@@ -250,8 +248,12 @@ function AgentEditorForm({ agent, nameInputRef, onSaved }: {
           </div>
           <details className="border-t border-border pt-3">
             <summary className="cursor-pointer font-medium focus-visible:outline-ring">Tools <span className="ml-1 text-xs font-normal text-muted-foreground">{tools.length} selected</span></summary>
-            <ul className="divide-y divide-border">
-              {toolCatalog?.filter(tool => !hostTools.has(tool.name)).map(tool => (
+            {toolCatalog && <Button type="button" size="sm" variant="ghost" className="my-2"
+              onClick={() => setCustomTools([...new Set([...tools, ...toolCatalog.map(tool => tool.name)])])}>
+              Select all available tools
+            </Button>}
+            <ul className="max-h-72 divide-y divide-border overflow-y-auto">
+              {toolCatalog?.map(tool => (
                 <li key={tool.name} className="flex items-start gap-2 py-2.5">
                   <Checkbox id={`${id}-tool-${tool.name}`} className="mt-0.5" checked={tools.includes(tool.name)}
                     onCheckedChange={checked => setCustomTools(checked
@@ -259,6 +261,7 @@ function AgentEditorForm({ agent, nameInputRef, onSaved }: {
                   <div className="min-w-0 space-y-1">
                     <Label htmlFor={`${id}-tool-${tool.name}`} className="break-all">{tool.name}</Label>
                     <p className="text-xs text-muted-foreground">{tool.description}</p>
+                    {tool.requires_approval && <p className="text-xs text-muted-foreground">Requires approval in chat</p>}
                   </div>
                 </li>
               ))}

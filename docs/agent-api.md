@@ -14,20 +14,20 @@
 ```
 
 Only `name` is required. Optional `provider` and `model` use the defaults from
-`config.json`. Optional `id` uses a newly generated ID when omitted or null.
+`main_agent.settings` in `~/myhernes.config.json`. Optional `id` uses a newly generated ID when omitted or null.
 `title` and `description` default to empty strings; `system_prompt` and
 `reasoning_effort` use the configured defaults. Effort accepts `low`, `medium`,
 or `high`. Omitted or null `tools` selects the read-only default tools; `[]` selects none.
 
 Success returns HTTP 201 and the saved object's `id`, `name`, `title`,
 `description`, `provider`, `model`, `tools`, `system_prompt`, and
-`reasoning_effort`. The configuration is appended under the `agent` list in the
-project's `agent.json`. This endpoint does not make an LLM request.
+`reasoning_effort`. Profiles are saved under `agents.agent` in the per-user
+config. This endpoint does not make an LLM request.
 
 Invalid bodies, extra fields (including `path`), and unknown tool names return
 422. Unknown providers/models return 404; unconfigured providers return 409.
-Storage or creation failures return 500. Credentials come from the server's
-environment. The endpoint uses the existing app's authentication configuration.
+Storage or creation failures return 500. Providers use saved credentials or
+environment variables. The endpoint uses the workspace's bearer authentication.
 
 FastAPI generates the request and response schemas in `/openapi.json` and `/docs`.
 Creation requests are serialized within one API process; the JSON store does not
@@ -68,6 +68,11 @@ In the local web workspace, an agent with `terminal` enabled can request host
 shell commands during a streamed turn. Each request shows the exact command,
 project directory, and timeout. The shell runs it after approval for that
 request. Terminal is an opt-in tool.
+
+`GET /v1/tools` includes `requires_approval` for tools that need a decision
+in a local streamed turn. The existing `terminal_approval` event includes
+`tool` for these calls. If it includes `question` and optional `choices`,
+approve with a `response` string to answer the agent during the current turn.
 
 `GET /v1/agents/{agent_id}/memory` lists and searches notes with `q`, `limit`,
 and `offset`. Use `POST` to add a note and `PATCH` or `DELETE` on

@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from langchain_core.tools import BaseTool, ToolException
 from langchain_core.tools.base import ArgsSchema
 
-from config import ROOT_DIR
+from myhernes.config import ROOT_DIR
 from myhernes.tools.utils import registry
 from myhernes.tools.utils.context import current_tool_context
 from myhernes.tools.utils.shell import truncate
@@ -29,7 +29,7 @@ _SENSITIVE_NAMES = {
     ".kube", ".config", ".docker", ".azure", ".gcloud", ".npmrc",
     ".pypirc", ".netrc", "_netrc", ".git-credentials", "credentials",
     "secrets", "config.json", "agent.json", "id_rsa", "id_ed25519", "id_ecdsa",
-    "id_dsa",
+    "id_dsa", ".myhernes", "myhernes.config.json",
 }
 _SENSITIVE_SUFFIXES = (".pem", ".key", ".pfx", ".p12", ".kdbx", ".sqlite", ".sqlite3", ".db")
 

@@ -1,10 +1,61 @@
+import type { Provider } from "@/components/models/model-picker";
+
 export type EffortLevel = "low" | "medium" | "high";
-export type Model = { id: string; name: string; context_window?: number | null };
-export type ProviderGroup = {
-  provider_id: string; name: string; configured: boolean; models: Model[]; error?: string | null;
-};
+
+export async function loadPreferences(signal?: AbortSignal): Promise<{ theme: string | null; starred_models: string[] | null }> {
+  const prefs = await (await request("/v1/preferences", { signal })).json();
+  if (prefs.theme && prefs.starred_models) return prefs;
+  const theme = localStorage.getItem("myhernes.theme") === "light" ? "light" : "dark";
+  const pairs: [string, string][] = [];
+  try {
+    for (const value of JSON.parse(localStorage.getItem("myhernes.starred-models") || "[]")) {
+      const pair = JSON.parse(value);
+      if (Array.isArray(pair) && pair.length === 2 && pair.every(item => typeof item === "string")) {
+        pairs.push([pair[0], pair[1]]);
+      }
+    }
+  } catch { /* Start with the readable entries in legacy browser storage. */ }
+  return (await request("/v1/preferences/import", {
+    method: "POST", signal, headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ theme, starred_models: pairs.slice(0, 2000) }),
+  })).json();
+}
+
+export async function saveTheme(theme: "light" | "dark") {
+  await request("/v1/preferences/theme", {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ theme }),
+  });
+}
+
+export async function saveStar(selection: ModelSelection, starred: boolean): Promise<{ starred_models: string[] }> {
+  return (await request("/v1/preferences/star", {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...selection, starred }),
+  })).json();
+}
+export type TelegramConnection = { configured: boolean; username: string | null; owner_id: number | null };
+
+export async function telegramConnection(method: "GET" | "PUT" | "DELETE", body?: { token: string; owner_id: number }): Promise<TelegramConnection> {
+  return (await request("/v1/integrations/telegram", {
+    method, headers: { "Content-Type": "application/json" }, body: body && JSON.stringify(body),
+  })).json();
+}
+
 export type ProvidersResponse = {
-  providers: ProviderGroup[]; default_provider_id: string; default_model: string;
+  providers: Provider[];
+  default_provider_id: string;
+  default_model: string;
+};
+export type ProviderConnection = {
+  provider_id: string;
+  name: string;
+  kind: "api_key" | "azure" | "local" | "oauth";
+  configured: boolean;
+  stored: boolean;
+  endpoint: string | null;
+  deployment: string | null;
+};
+export type GoogleConnectionSetup = {
+  client_id: string; client_secret: string; project: string; location: string; models: string[];
 };
 export type ModelSelection = { provider_id: string; model: string };
 export type ToolPart = {
@@ -41,12 +92,15 @@ export type Agent = {
 };
 export type AgentRegistry = { agents: Agent[]; default_agent_id: string | null; built_in_agent_id: string | null };
 export type AgentDraft = Omit<Agent, "id" | "reasoning_effort"> & { reasoning_effort: EffortLevel };
-export type AgentTool = { name: string; description: string; default_enabled: boolean };
+export type AgentTool = { name: string; description: string; default_enabled: boolean; requires_approval?: boolean };
 export type StreamCompletionRequest = {
   id?: string; content: UserContent[]; session_id?: string | null; provider_id?: string;
   model_id?: string; thinking_effort?: EffortLevel | null; agent_id?: string;
 };
-export type TerminalApproval = { session_id: string; approval_id: string; command: string; cwd: string; timeout: number };
+export type TerminalApproval = {
+  session_id: string; approval_id: string; command: string; cwd: string; timeout: number;
+  tool?: string; question?: string; choices?: string[];
+};
 export type StreamEvent =
   | { type: "session"; data: ModelSelection & { session_id: string; agent_id?: string | null; model_override?: boolean } }
   | { type: "message_start"; data: ModelSelection & { message_id: string } }
@@ -59,7 +113,7 @@ export type StreamEvent =
   | { type: "step_limit"; data: { max_steps: number } }
   | { type: "error"; data: { message: string } };
 
-export class InterruptedTurnError extends Error {}
+export class InterruptedTurnError extends Error { }
 
 class WorkspaceRequestError extends Error {
   constructor(message: string, readonly status: number) {
@@ -89,6 +143,37 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
 }
 export async function fetchProviders(signal?: AbortSignal, refresh = false): Promise<ProvidersResponse> {
   return (await request("/v1/providers" + (refresh ? "?refresh=true" : ""), { signal })).json();
+}
+export async function fetchProviderConnections(signal?: AbortSignal): Promise<{ providers: ProviderConnection[] }> {
+  return (await request("/v1/connections", { signal })).json();
+}
+
+export async function fetchGoogleConnection(signal?: AbortSignal): Promise<{ ready: boolean }> {
+  return (await request("/v1/connections/google", { signal })).json();
+}
+
+export async function connectProvider(id: string, setup: { key?: string; endpoint?: string; deployment?: string }) {
+  await request("/v1/connections/" + encodeURIComponent(id), {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(setup),
+  });
+}
+
+export async function setupGoogleConnection(setup: GoogleConnectionSetup) {
+  await request("/v1/connections/google/setup", {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(setup),
+  });
+}
+
+export async function startProviderSignIn(id: "codex" | "google"): Promise<{ url: string }> {
+  return (await request("/v1/connections/" + id + "/start", { method: "POST" })).json();
+}
+
+export async function testProviderConnection(id: string) {
+  await request("/v1/connections/" + encodeURIComponent(id) + "/test", { method: "POST" });
+}
+
+export async function disconnectProvider(id: string) {
+  await request("/v1/connections/" + encodeURIComponent(id), { method: "DELETE" });
 }
 export async function fetchSessions(signal?: AbortSignal): Promise<{ sessions: SessionSummary[]; total: number }> {
   const first: { sessions: SessionSummary[]; total: number } = await (await request("/v1/sessions", { signal })).json();
@@ -221,10 +306,10 @@ export async function saveSessionModel(id: string, selection: ModelSelection, si
     body: JSON.stringify(selection), signal,
   });
 }
-export async function answerTerminalApproval(approval: TerminalApproval, approved: boolean): Promise<void> {
+export async function answerTerminalApproval(approval: TerminalApproval, approved: boolean, response?: string): Promise<void> {
   const path = `/v1/sessions/${encodeURIComponent(approval.session_id)}/terminal-approvals/${encodeURIComponent(approval.approval_id)}`;
   await request(path, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approved }),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approved, response }),
   });
 }
 
@@ -260,6 +345,9 @@ function parseEvent(raw: string): StreamEvent {
     case "tool_start": valid = strings("message_id", "id", "name") && isRecord(data.args); break;
     case "tool_end": valid = strings("message_id", "id", "name", "output") && typeof data.is_error === "boolean"; break;
     case "terminal_approval": valid = strings("session_id", "approval_id", "command", "cwd")
+      && (data.tool === undefined || typeof data.tool === "string")
+      && (data.question === undefined || typeof data.question === "string")
+      && (data.choices === undefined || Array.isArray(data.choices) && data.choices.every(choice => typeof choice === "string"))
       && typeof data.timeout === "number" && Number.isInteger(data.timeout) && data.timeout > 0; break;
     case "message_complete": valid = validMessage(data.message); break;
     case "turn_complete": valid = strings("message_id", "content") && isRecord(data.usage); break;

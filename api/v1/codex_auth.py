@@ -15,7 +15,7 @@ def require_local(request: Request) -> None:
             return
     except ValueError:
         pass
-    raise HTTPException(403, "ChatGPT plan connections require the local application.")
+    raise HTTPException(403, "Provider connections require the local application.")
 
 
 router = APIRouter(prefix="/v1/connections/codex", tags=["connections"], dependencies=[Depends(require_local)])

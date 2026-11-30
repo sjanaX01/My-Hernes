@@ -44,7 +44,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       if (!value || key === "path") continue;
       for (const item of Array.isArray(value) ? value : [value]) endpoint.searchParams.append(key, item);
     }
-    const token = process.env.MYHERNES_API_TOKEN ?? (await readFile(join(homedir(), ".myhernes", "api-token"), "utf8")).trim();
+    const token = process.env.MYHERNES_API_TOKEN ?? JSON.parse(
+      await readFile(join(homedir(), "myhernes.config.json"), "utf8")
+    ).workspace_token;
+    if (typeof token !== "string" || token.length < 32) {
+      return res.status(503).json({ detail: "Start the workspace API to initialize local access." });
+    }
     const response = await fetch(endpoint, {
       method, signal: abort.signal, redirect: "error", cache: "no-store",
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", Accept: req.headers.accept || "application/json" },

@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import quote
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 import json
+import asyncio
 import logging
 import sqlite3
 from datetime import datetime
@@ -20,19 +21,21 @@ from threading import Lock
 from fastapi import FastAPI, HTTPException, Depends, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from api.v1 import codex_auth, google_auth
+from api.v1 import codex_auth, google_auth, provider_connections
 from api.v1 import session_catalog, terminal_approval
 from api.v1.access import WorkspaceAccess, CallbackLogFilter, workspace_token
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator, model_validator
 from starlette.concurrency import iterate_in_threadpool
 
-from config import Settings as st
+from myhernes.config import Settings as st, config
 from main import (
     AGENT_PROFILE_LOCK, BuiltInAgentDeletion, DuplicateAgentId, agent_from_profile, create_agent as build_agent,
     delete_agent_profile,
     read_agent_profile, read_agent_profiles, read_agent_registry, set_default_agent, update_agent_profile,
 )
-from myhernes.core.agent import AIAgent
+from myhernes.core import session_store
+from myhernes.gateway import telegram
+from myhernes.core.agent import AIAgent, CLIENT_ERROR_MESSAGE
 from myhernes.core.context import ContextLimitExceeded
 from myhernes.utils.chat_schema import ChatMessage, SessionHistory, chat_event, chat_messages
 from myhernes.providers.base import ChatProvider
@@ -44,18 +47,29 @@ from myhernes.core.session import (
 )
 from fastapi.responses import StreamingResponse
 from myhernes.tools.artifacts import read_artifact
+from myhernes.tools.clarify import ClarifyInput, ClarifyTool
+from myhernes.tools.projects import project_workspace
+from myhernes.tools.schedule import start_scheduler
 from myhernes.tools.memory import (
     MemoryInclusion, MemoryNote, NoteText, add_memory, edit_memory, forget_memory, list_memory,
 )
 from myhernes.tools.terminal import TerminalInput, TerminalTool
+from myhernes.tools.utils.approved import ApprovedTool
 from myhernes.tools.utils.context import AgentWorkspace
 from myhernes.tools.utils.registry import HOST_ONLY_TOOL_NAMES, SAFE_DEFAULT_TOOL_NAMES, registry
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    workspace_token()
+    token = workspace_token()
     read_agent_registry()
-    yield
+    scheduler = start_scheduler()
+    connector = asyncio.create_task(telegram.poll(app, token))
+    try:
+        yield
+    finally:
+        scheduler.set()
+        connector.cancel()
+        await asyncio.gather(connector, return_exceptions=True)
 
 
 _providers_lock = Lock()
@@ -72,7 +86,92 @@ app = FastAPI(lifespan=lifespan)
 app.add_middleware(WorkspaceAccess, on_connection_change=invalidate_providers)
 app.include_router(google_auth.router)
 app.include_router(codex_auth.router)
+app.include_router(provider_connections.router)
 app.include_router(terminal_approval.router)
+
+
+class TelegramSetup(BaseModel):
+    token: SecretStr = Field(min_length=1, max_length=256)
+    owner_id: int = Field(gt=0, le=2**52)
+
+
+class Appearance(BaseModel):
+    theme: Literal["dark", "light"]
+
+
+class StarredModel(BaseModel):
+    provider_id: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1, max_length=512)
+    starred: bool
+
+
+@app.get("/v1/preferences")
+def preferences():
+    data = config.get("preferences", {})
+    return {"theme": data.get("theme"), "starred_models": data.get("starred_models")}
+
+
+@app.put("/v1/preferences/theme")
+def save_theme(body: Appearance):
+    with config.lock():
+        config.set("preferences", {**config.get("preferences", {}), "theme": body.theme})
+    return {"theme": body.theme}
+
+
+class PreviousPreferences(BaseModel):
+    theme: Literal["dark", "light"] | None = None
+    starred_models: list[tuple[str, str]] = Field(default_factory=list, max_length=2000)
+
+
+@app.post("/v1/preferences/import")
+def import_preferences(body: PreviousPreferences):
+    with config.lock():
+        prefs = config.get("preferences", {})
+        if body.theme:
+            prefs.setdefault("theme", body.theme)
+        prefs.setdefault("starred_models", [
+            json.dumps(pair, ensure_ascii=False, separators=(",", ":")) for pair in body.starred_models
+            if all(0 < len(value) <= 512 for value in pair)
+        ])
+        config.set("preferences", prefs)
+        return preferences()
+
+
+@app.put("/v1/preferences/star")
+def star_model(body: StarredModel):
+    key = json.dumps([body.provider_id, body.model], ensure_ascii=False, separators=(",", ":"))
+    with config.lock():
+        prefs = config.get("preferences", {})
+        stars = set(prefs.get("starred_models", []))
+        if body.starred:
+            stars.add(key)
+        else:
+            stars.discard(key)
+        prefs["starred_models"] = sorted(stars)
+        config.set("preferences", prefs)
+    return {"starred_models": prefs["starred_models"]}
+
+
+@app.get("/v1/integrations/telegram", dependencies=[Depends(codex_auth.require_local)])
+def telegram_status():
+    saved = config.get("telegram", {})
+    return {"configured": bool(saved.get("token")), "username": saved.get("username"), "owner_id": saved.get("owner_id")}
+
+
+@app.put("/v1/integrations/telegram", dependencies=[Depends(codex_auth.require_local)])
+def setup_telegram(body: TelegramSetup):
+    try:
+        telegram.configure(body.token.get_secret_value().strip(), body.owner_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return telegram_status()
+
+
+@app.delete("/v1/integrations/telegram", dependencies=[Depends(codex_auth.require_local)])
+def disconnect_telegram():
+    config.set("telegram", {})
+    return telegram_status()
+
 logging.getLogger("uvicorn.access").addFilter(CallbackLogFilter())
 
 @app.exception_handler(RequestValidationError)
@@ -489,10 +588,13 @@ def _prepare_turn(data: MessageBody, request: Request):
 def get_agent_reply(turn: Turn = Depends(_prepare_turn)):
     if turn.agent is not None:
         try:
-            for _ in turn.agent.call_evnets(turn.human, turn.session, userMessage_id=turn.data.id):
-                pass
+            for event in turn.agent.call_events(turn.human, turn.session, user_message_id=turn.data.id):
+                if event.type == "error":
+                    raise HTTPException(502, "The provider could not complete this response.")
         except ContextLimitExceeded as exc:
             raise HTTPException(413, str(exc)) from exc
+        except HTTPException:
+            raise
         except Exception as exc:
             logger.exception("Chat turn failed")
             raise HTTPException(502, "The provider could not complete this response.") from exc
@@ -596,12 +698,9 @@ def delete_session(session_id: UUID):
         session = _load_required(str(session_id))
         if session.is_primary:
             raise HTTPException(409, "The bot's primary thread cannot be deleted.")
-        path = SESSION_DIRECTORY / f"{session_id}.json"
-        try:
-            with session_lock(str(session_id)):
-                path.unlink()
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="Session not found") from exc
+        with session_lock(str(session_id)):
+            if not session_store.delete(SESSION_DIRECTORY, str(session_id)):
+                raise HTTPException(404, "Session not found")
 
 
 @app.patch("/v1/sessions/{session_id}/model")
@@ -632,24 +731,28 @@ def stream_agent_reply(turn: Turn = Depends(_prepare_turn)):
                 reply = turn.replies[-1]
                 yield frame("turn_complete", {"message_id": reply.id, "content": reply.content, "usage": turn.usage or {}})
             else:
-                terminal = next((tool for tool in turn.agent.tools.all() if isinstance(tool, TerminalTool)), None)
+                approval_tools = {tool.name: tool for tool in turn.agent.tools.all()
+                                  if isinstance(tool, (TerminalTool, ApprovedTool))}
                 permission = turn.terminal_permission
-                with closing(turn.agent.call_evnets(turn.human, session, userMessage_id=turn.data.id)) as stream:
+                with closing(turn.agent.call_events(turn.human, session, user_message_id=turn.data.id)) as stream:
                     async for event in iterate_in_threadpool(stream):
-                        if event.type == "error":
-                            continue  # The runtime re-raises; emit one public error below.
-                        if terminal is not None and permission is not None and event.type == "tool_start" and event.data["name"] == terminal.name:
-                            try:
-                                args = TerminalInput.model_validate(event.data["args"])
-                            except ValidationError:
-                                args = None  # Tool execution reports invalid arguments through its normal error path.
-                            if args is not None:
-                                with terminal_approval.request_approval(session.id) as (approval_id, pending):
+                        if event.type == "title":
+                            continue  # Titles are persisted and returned by the session endpoints.
+                        if event.type == "error" and event.data["message"] == CLIENT_ERROR_MESSAGE:
+                            yield frame("error", {"message": "The provider could not complete this response."})
+                            break
+                        if permission is not None and event.type == "tool_start":
+                            tool = approval_tools.get(event.data["name"])
+                            args = event.data["args"]
+                            workspace = project_workspace(turn.agent.workspace, session.id) if isinstance(tool, ApprovedTool) else turn.agent.workspace
+                            details = _approval_details(tool, args, workspace)
+                            if details is not None:
+                                with terminal_approval.request_approval(session.id, tool=details.get("tool")) as (approval_id, pending):
                                     yield frame("terminal_approval", {
-                                        "session_id": session.id, "approval_id": str(approval_id),
-                                        "command": args.command, "cwd": terminal.shell.cwd, "timeout": args.timeout,
+                                        "session_id": session.id, "approval_id": str(approval_id), **details,
                                     })
-                                    permission.decision = (args.command, await pending.denial())
+                                    permission.decision = (details["command"], await pending.denial())
+                                    permission.response = pending.response
                         yield frame(event.type, event.data)
         except ContextLimitExceeded as exc:
             yield frame("error", {"message": str(exc)})
@@ -660,6 +763,26 @@ def stream_agent_reply(turn: Turn = Depends(_prepare_turn)):
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+def _approval_details(tool, args: dict, workspace: AgentWorkspace) -> dict | None:
+    if isinstance(tool, TerminalTool):
+        try:
+            terminal = TerminalInput.model_validate(args)
+        except ValidationError:
+            return None  # The runtime reports argument errors normally.
+        return {"command": terminal.command, "cwd": tool.shell.cwd, "timeout": terminal.timeout}
+    if isinstance(tool, ApprovedTool):
+        try:
+            command = tool.approval_command(args)
+        except (TypeError, ValueError):
+            return None
+        if len(command) <= 128 * 1024:
+            details = {"command": command, "cwd": str(workspace.root()), "timeout": tool.approval_timeout, "tool": tool.name}
+            if isinstance(tool, ClarifyTool):
+                details.update(ClarifyInput.model_validate(args).model_dump())
+            return details
+    return None
 
 
 @app.get("/v1/sessions", response_model=SessionListResponse)
@@ -742,9 +865,11 @@ def _validate_agent_tools(tools: list[str] | None) -> None:
 def get_tools():
     return {"tools": [
         {"name": tool.name, "description": tool.description,
-         "default_enabled": tool.name in SAFE_DEFAULT_TOOL_NAMES}
+         "default_enabled": tool.name in SAFE_DEFAULT_TOOL_NAMES,
+         "requires_approval": isinstance(tool, (TerminalTool, ApprovedTool))}
         for tool in registry.all()
         if tool.name not in HOST_ONLY_TOOL_NAMES or (tool.name == "terminal" and st.approval == "ask")
+        if not isinstance(tool, ApprovedTool) or st.approval == "ask"
     ]}
 
 

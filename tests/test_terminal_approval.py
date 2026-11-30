@@ -5,6 +5,8 @@ from uuid import uuid4
 from fastapi import HTTPException, Request
 
 from api.v1 import terminal_approval
+from api.v1.api import _approval_details
+from myhernes.tools.browser import BrowserTool, ScrollInput
 from myhernes.tools.terminal import TerminalTool
 from myhernes.tools.utils.context import AgentWorkspace, ToolContext, tool_context
 from myhernes.tools.utils.registry import ToolRegistry
@@ -59,3 +61,32 @@ class TerminalApprovalTests(unittest.IsolatedAsyncioTestCase):
             gate.decision = ("echo hello", "Approval declined.")
             self.assertEqual(run("echo hello").content, "Approval declined.")
         shell.run.assert_called_once_with("echo hello", timeout=30)
+
+    def test_browser_approval_binds_tool_and_arguments_and_preserves_media(self):
+        gate = terminal_approval.TerminalPermission()
+        workspace = Mock(spec=AgentWorkspace)
+        workspace.root.return_value = "workspace"
+        tool = BrowserTool(name="browser_scroll", action="scroll", description="Scroll the browser",
+                           args_schema=ScrollInput, approver=gate)
+        other = tool.model_copy(update={"name": "browser_other"})
+        tools = ToolRegistry([tool, other])
+        context = ToolContext("agent", "chat", Mock(), "low", workspace=workspace)
+        approved = _approval_details(tool, {}, workspace)
+        self.assertEqual(approved["tool"], tool.name)
+        blocks = [{"type": "text", "text": "Screenshot"},
+                  {"type": "image", "mime_type": "image/png", "base64": "aW1hZ2U="}]
+
+        def run(name=tool.name, **args):
+            return tools.execute({"name": name, "id": "call", "args": args})
+
+        with tool_context(context), patch("myhernes.tools.browser._browser.run", return_value=blocks) as dispatch:
+            self.assertEqual(run().status, "error")
+            gate.decision = (approved["command"], None)
+            self.assertEqual(run(other.name).status, "error")
+            gate.decision = (approved["command"], None)
+            self.assertEqual(run(pixels=1200).status, "error")
+            dispatch.assert_not_called()
+            gate.decision = (approved["command"], None)
+            self.assertEqual(run().content, blocks)
+            self.assertEqual(run().status, "error")
+            dispatch.assert_called_once()

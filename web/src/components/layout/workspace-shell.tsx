@@ -4,7 +4,7 @@ import { Suspense, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Bot, Settings2, Sparkles } from "lucide-react";
-import { ConversationWorkspace } from "@/components/conversation/conversation-workspace";
+import { AgentWorkspace } from "@/components/conversation/workspace";
 import { SettingsDialogProvider, useOpenSettings } from "@/components/settings/settings-provider";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
@@ -64,7 +64,7 @@ function WorkspaceContent({ children }: { children: ReactNode }) {
   const content = (
     <>
       <WorkspaceHeader isConversation={isConversation} />
-      <div data-slot="page-content" className="relative isolate min-h-0 flex-1 overflow-y-auto rounded-2xl border border-border bg-background">
+      <div data-slot="page-content" className="relative isolate min-h-0 flex-1 overflow-y-auto rounded-2xl border scrollbar-none ">
         {children}
       </div>
     </>
@@ -72,7 +72,7 @@ function WorkspaceContent({ children }: { children: ReactNode }) {
 
   return isConversation ? (
     <SidebarProvider className="min-h-0 flex-1 flex-col">
-      <ConversationWorkspace>{content}</ConversationWorkspace>
+      <AgentWorkspace>{content}</AgentWorkspace>
     </SidebarProvider>
   ) : content;
 }
@@ -87,7 +87,9 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
           </Suspense>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col pr-1 pb-1 sm:pr-2 sm:pb-2">
             <Suspense fallback={<header className="h-12 shrink-0" />}>
-              <WorkspaceContent>{children}</WorkspaceContent>
+              <WorkspaceContent>
+                {children}
+              </WorkspaceContent>
             </Suspense>
           </div>
         </div>

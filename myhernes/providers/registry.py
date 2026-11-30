@@ -28,7 +28,7 @@ class ProviderRegistry:
         provider_cls = self.get_class(provider_id)
         if not provider_cls.is_configured():
             raise ValueError(
-                f"Provider '{provider_id}' is not configured. Missing {provider_cls.env_key} in .env"
+                f"Configure {provider_cls.name} in provider settings first."
             )
         return provider_cls(model_id)
 

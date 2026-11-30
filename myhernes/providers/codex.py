@@ -17,18 +17,23 @@ class CodexProvider(ChatProvider):
     name = "ChatGPT (Codex)"
     env_key = ""
     base_url = codex_session.RESOURCE
+    connection_kind = "oauth"
 
     @classmethod
     def is_configured(cls) -> bool:
         return codex_session.connection_status()["configured"]
 
     @classmethod
+    def _connection_request(cls, key, endpoint):
+        return httpx.get(cls.base_url + "/models", headers={
+            "Authorization": "Bearer " + codex_session.access_token(),
+        }, timeout=8)
+
+    @classmethod
     def get_available_models(cls) -> list[ModelInfo]:
         if not cls.is_configured():
             return []
-        result = httpx.get(cls.base_url + "/models", headers={
-            "Authorization": "Bearer " + codex_session.access_token(),
-        }, timeout=8)
+        result = cls._connection_request(None, None)
         result.raise_for_status()
         return [
             ModelInfo(id=m["slug"], name=m.get("display_name") or m["slug"])

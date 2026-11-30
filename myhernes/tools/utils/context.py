@@ -4,10 +4,11 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from hashlib import sha256
-import os
+from myhernes.config import option
 import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator
+from uuid import UUID
 
 from langchain_core.tools import ToolException
 
@@ -57,7 +58,7 @@ def require_tool_context() -> ToolContext:
 
 
 def tool_data_root() -> Path:
-    override = os.getenv("MYHERNES_TOOL_DATA_DIR")
+    override = option("MYHERNES_TOOL_DATA_DIR")
     return Path(override).expanduser() if override else Path.home() / ".myhernes" / "tool-data"
 
 
@@ -65,13 +66,20 @@ def tool_data_root() -> Path:
 class AgentWorkspace:
     agent_id: str
     allow_shared: bool = False
+    project_id: str | None = None
 
     def root(self, *, shared: bool = False) -> Path:
         if shared and not self.allow_shared:
             raise PermissionError("Shared workspace access is disabled.")
         digest = sha256(self.agent_id.encode("utf-8")).hexdigest()
         path = tool_data_root().resolve()
-        segments = ("workspaces", "shared") if shared else ("workspaces", "agents", digest)
+        if shared:
+            segments = ("workspaces", "shared")
+        elif self.project_id is not None:
+            identifier = UUID(self.project_id).hex
+            segments = ("workspaces", "projects", digest, identifier)
+        else:
+            segments = ("workspaces", "agents", digest)
         # The configured data root is host-owned. Refuse links in managed
         # subdirectories so a substituted workspace cannot point at other data.
         path.mkdir(mode=0o700, parents=True, exist_ok=True)

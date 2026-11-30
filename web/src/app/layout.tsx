@@ -29,7 +29,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <script dangerouslySetInnerHTML={{ __html: `try { document.documentElement.classList.toggle("dark", localStorage.getItem("myhernes.theme") !== "light"); } catch {}` }} />
       </head>
       <body className="m-0 h-svh overflow-hidden">
-        <WorkspaceShell>{children}</WorkspaceShell>
+        <WorkspaceShell>
+          {children}
+        </WorkspaceShell>
       </body>
     </html>
   );

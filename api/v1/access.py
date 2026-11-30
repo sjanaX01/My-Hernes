@@ -7,42 +7,40 @@ import threading
 import time
 from collections import deque
 from ipaddress import ip_address
-from pathlib import Path
 
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
+
+from myhernes.config import config
 
 CALLBACK_PATHS = {
     "/v1/connections/google/callback",
     "/v1/connections/codex/callback",
 }
-_TOKEN_LOCK = threading.Lock()
 
 
 def workspace_token() -> str:
     configured = os.environ.get("MYHERNES_API_TOKEN")
+    if configured is None:
+        configured = config.get("workspace_token")
     if configured is not None:
-        if len(configured) < 32 or not configured.isascii() or not configured.isprintable():
-            raise RuntimeError("MYHERNES_API_TOKEN requires at least 32 printable ASCII characters")
+        _validate_token(configured)
         return configured
-    directory = Path.home() / ".myhernes"
-    path = directory / "api-token"
-    with _TOKEN_LOCK:
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if not path.exists():
-            token = secrets.token_urlsafe(48)
+    with config.lock():
+        token = config.get("workspace_token")
+        if token is None:
             try:
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            except FileExistsError:
-                pass
-            else:
-                with os.fdopen(fd, "w", encoding="ascii") as file:
-                    file.write(token)
-                return token
-        token = path.read_text(encoding="ascii").strip()
-        if len(token) < 32:
-            raise RuntimeError("Invalid workspace token file")
+                token = (config.state_dir / "api-token").read_text(encoding="ascii").strip()
+            except FileNotFoundError:
+                token = secrets.token_urlsafe(48)
+            _validate_token(token)
+            config.set("workspace_token", token)
         return token
+
+
+def _validate_token(token: str) -> None:
+    if not isinstance(token, str) or len(token) < 32 or not token.isascii() or not token.isprintable():
+        raise RuntimeError("The workspace token requires at least 32 printable ASCII characters.")
 
 
 class CallbackLogFilter(logging.Filter):

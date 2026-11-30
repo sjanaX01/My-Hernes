@@ -12,6 +12,11 @@ class GeminiProvider(ChatProvider):
     base_url = "https://generativelanguage.googleapis.com/v1beta"
     env_key = "GOOGLE_API_KEY"
 
+    @classmethod
+    def _connection_request(cls, key, endpoint):
+        return httpx.get(f"{cls.base_url}/models", headers={"x-goog-api-key": key},
+                         params={"pageSize": 1}, timeout=12)
+
     def __init__(self, model_id: str) -> None:
         super().__init__(model_id)
         self._model = init_chat_model(

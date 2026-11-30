@@ -13,7 +13,6 @@ from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from myhernes.providers.auth.credential_store import read_record, write_record
 from myhernes.providers.auth.google_cloud import lock, settings, SCOPE, TOKEN_URL
-from myhernes.providers.anthropic import AnthropicProvider
 
 router = APIRouter(prefix="/v1/connections")
 CALLBACK = "http://127.0.0.1:8000/v1/connections/google/callback"
@@ -33,10 +32,6 @@ class GoogleSetup(BaseModel):
         if any(not re.fullmatch(r"gemini-[\w.-]{1,90}", value, flags=re.ASCII) for value in values):
             raise ValueError("Enter Gemini publisher model IDs available in your project.")
         return list(dict.fromkeys(values))
-
-
-class ClaudeKey(BaseModel):
-    key: SecretStr = Field(min_length=12, max_length=2048)
 
 
 @router.get("/google")
@@ -113,30 +108,3 @@ def disconnect_google():
         except httpx.HTTPError:
             pass
     return {"configured": False, "revoked": revoked}
-
-
-@router.put("/anthropic")
-def connect_claude(body: ClaudeKey):
-    key = body.key.get_secret_value().strip()
-    try:
-        response = httpx.get("https://api.anthropic.com/v1/models", params={"limit": 1},
-                             headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=12)
-    except httpx.HTTPError:
-        raise HTTPException(503, "Claude could not be reached. Try again.") from None
-    if response.status_code in (401, 403):
-        raise HTTPException(422, "Claude did not accept that API key.")
-    if not response.is_success:
-        raise HTTPException(503, "Claude could not verify this key right now.")
-    write_record("anthropic", {"key": key})
-    return {"configured": True}
-
-
-@router.get("/anthropic")
-def claude_status():
-    return {"configured": AnthropicProvider.is_configured(), "stored": bool(read_record("anthropic").get("key"))}
-
-
-@router.delete("/anthropic")
-def disconnect_claude():
-    write_record("anthropic", {})
-    return claude_status()

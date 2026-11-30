@@ -1,3 +1,4 @@
+import httpx
 from langchain.chat_models import init_chat_model
 
 from .base import ChatProvider, ModelInfo
@@ -12,6 +13,11 @@ class CohereProvider(ChatProvider):
     name = "Cohere"
     base_url = "https://api.cohere.ai/compatibility/v1"
     env_key = "COHERE_API_KEY"
+
+    @classmethod
+    def _connection_request(cls, key, endpoint):
+        return httpx.get("https://api.cohere.com/v1/models?endpoint=chat",
+                         headers={"Authorization": f"Bearer {key}"}, timeout=12)
 
     def __init__(self, model_name: str) -> None:
         super().__init__(model_name)

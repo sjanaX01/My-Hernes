@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { ConversationView } from "@/components/conversation/conversation-view";
+import { ConversationView } from "@/components/conversation/view";
 
 export default function ConversationPage() {
   return (

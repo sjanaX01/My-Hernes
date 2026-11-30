@@ -5,7 +5,8 @@ import threading
 import uuid
 from weakref import WeakValueDictionary
 from datetime import datetime, timezone
-from config import Settings as st
+from myhernes.config import Settings as st
+from myhernes.core import session_store
 from langchain_core.messages import BaseMessage, SystemMessage, messages_to_dict, messages_from_dict
 
 from myhernes.utils.chat_schema import chat_message_id
@@ -75,24 +76,8 @@ class ChatSession:
             "compaction": {"through": self.compacted_through, "summary": self.context_summary},
             "branched_from": self.branched_from,
         }
-        path = os.path.join(self.storage_dir, f"{self.id}.json")
-        tmp_path = f"{path}.{uuid.uuid4().hex}.tmp"
         with session_lock(self.id):
-            # Atomic write: a crash mid-write can corrupt the target file, but
-            # never the session itself — os.replace is all-or-nothing.
-            try:
-                with open(tmp_path, "w", encoding="utf-8") as f:
-                    json.dump(data, f)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp_path, path)
-            except BaseException:
-                if os.path.exists(tmp_path):
-                    try:
-                        os.remove(tmp_path)
-                    except OSError:
-                        pass
-                raise
+            session_store.save(self.storage_dir, data)
 
     def rename_session(self, session_name: str):
         self.name = session_name
@@ -170,15 +155,13 @@ def load_session(session_id: str) -> ChatSession | None:
     Raises ValueError when the file exists but cannot be parsed — callers must
     surface that instead of silently starting an empty chat over real history.
     """
-    path = os.path.join(st.sessions_dir, f"{session_id}.json")
-    if not os.path.isfile(path):
-        return None
-
     session = ChatSession(session_id)
     try:
-        with session_lock(session_id), open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            modified = os.fstat(f.fileno()).st_mtime_ns
+        with session_lock(session_id):
+            row = session_store.read(st.sessions_dir, session_id)
+        if row is None:
+            return None
+        data, modified = row
         if not isinstance(data, dict) or not isinstance(data.get("pending_turns", {}), dict):
             raise TypeError("Invalid chat session structure")
         session.name = data.get("name", "")
@@ -202,10 +185,10 @@ def load_session(session_id: str) -> ChatSession | None:
         session.branched_from = data.get("branched_from")
     except FileNotFoundError:
         return None
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Session file is corrupt: {path}") from exc
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Session file is corrupt: {session_id}") from exc
     except (AttributeError, KeyError, TypeError) as exc:
-        raise ValueError(f"Session file has an invalid structure: {path}") from exc
+        raise ValueError(f"Session file has an invalid structure: {session_id}") from exc
     if session.agent_id is None:
         session.set_system_prompt(st.system_prompt)
     return session

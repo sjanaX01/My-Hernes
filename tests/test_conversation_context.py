@@ -13,7 +13,7 @@ from langchain_core.tools import ToolException
 
 import main
 from api.v1 import api
-from config import Settings
+from myhernes.config import Settings
 from myhernes.core.agent import AIAgent
 from myhernes.core.context import ContextLimitExceeded, ConversationContext, estimate_message_tokens
 from myhernes.core.session import ChatSession, load_session
@@ -40,8 +40,9 @@ class ContextTests(unittest.TestCase):
         selection = ConversationContext(model_window=4096).build(history)
         self.assertEqual(selection.omitted_history_messages, 2)
         self.assertLessEqual(selection.estimated_input_tokens, selection.input_budget)
-        self.assertIn("Original request", selection.messages[1].content)
-        self.assertEqual(selection.messages[-3:], [current, tool_call, result])
+        self.assertIn("Original request", selection.messages[1].content[0]["text"])
+        self.assertEqual(selection.messages[1].content[1:], current.content)
+        self.assertEqual(selection.messages[-2:], [tool_call, result])
         self.assertEqual(history[1:3], old)
         self.assertTrue(estimate_message_tokens(current) < 2200)
 
@@ -54,7 +55,8 @@ class ContextTests(unittest.TestCase):
                 ToolMessage(content="x" * 900, tool_call_id=call_id),
             ])
         selection = ConversationContext(model_window=1400).build(messages)
-        self.assertGreater(selection.omitted_history_messages, 0)
+        self.assertLessEqual(selection.estimated_input_tokens, selection.input_budget)
+        self.assertLess(len(selection.messages[2].content), len(messages[2].content))
         self.assertEqual(selection.messages[-2:], messages[-2:])
         calls = [call["id"] for item in selection.messages if isinstance(item, AIMessage)
                  for call in item.tool_calls]
@@ -116,9 +118,10 @@ class IndependentAgentTests(unittest.TestCase):
             list(agent.call_evnets("New request", session, userMessage_id="new"))
         sent = self.provider.stream.call_args.args[0]
         self.assertEqual(sent[0].content, "Use A's current instructions.")
-        self.assertIn("Visible in A", sent[1].content)
-        self.assertNotIn("Private to B", sent[1].content)
-        self.assertNotIn("Search only", sent[1].content)
+        reference = sent[1].text
+        self.assertIn("Visible in A", reference)
+        self.assertNotIn("Private to B", reference)
+        self.assertNotIn("Search only", reference)
         self.assertNotIn(archived, sent)
         saved = load_session(session.id)
         self.assertEqual(saved.agent_id, "agent-a")

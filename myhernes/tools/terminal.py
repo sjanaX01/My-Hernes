@@ -3,7 +3,7 @@ import sys
 from typing import Any, Callable
 from pydantic import BaseModel, Field
 from langchain_core.tools import BaseTool, ToolException
-from config import ROOT_DIR, Settings
+from myhernes.config import ROOT_DIR, Settings
 from myhernes.tools.utils import registry
 from myhernes.tools.utils.approval import Approver
 from myhernes.tools.utils.context import current_tool_context

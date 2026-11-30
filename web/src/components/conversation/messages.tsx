@@ -8,7 +8,7 @@ import { groupChatMessages, replyActivity, savedFinalReply, type LiveChatTurn } 
 import { WEB_SEARCH_TOOL, webSearchSources } from "@/lib/web-search";
 import { AgentAvatar } from "@/components/agents/agent-avatar";
 import { TerminalTrace } from "@/components/conversation/terminal-trace";
-import { MarkdownContent, StreamingMarkdown } from "@/components/markdown-content";
+import { MarkdownMessageText } from "@/components/conversation/MarkdownMessageText";
 import { TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
 import { MessageScroller, MessageScrollerProvider, MessageScrollerButton, MessageScrollerContent, MessageScrollerViewport, MessageScrollerItem } from "@/components/ui/message-scroller";
@@ -18,7 +18,6 @@ import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Attachment, AttachmentContent, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 
 const defaultAssistant = { id: "myhernes-default", name: "MyHernes", avatar: null };
-const ReplyMarkdown = memo(MarkdownContent);
 
 function ActivityDot({ animated }: { animated: boolean }) {
   return (
@@ -94,8 +93,13 @@ function ToolRow({ part, active, animated }: { part: ToolPart; active: boolean; 
       <TraceCollapsible>
         <TraceCollapsibleTrigger title={label} className="px-2.5 py-1.5">
           <TraceLine status={failed ? "error" : undefined}>
-            <TraceIcon><Icon className={part.status === "done" ? "text-emerald-600 dark:text-emerald-400" : undefined} /></TraceIcon>
-            <TraceTitle><span className="font-medium text-foreground">{label}</span><span> · {state}</span></TraceTitle>
+            <TraceIcon>
+              <Icon className={part.status === "done" ? "text-emerald-600 dark:text-emerald-400" : undefined} />
+            </TraceIcon>
+            <TraceTitle>
+              <span className="font-medium text-foreground">{label}</span>
+              <span> · {state}</span>
+            </TraceTitle>
             {running && <ActivityDot animated={animated} />}
           </TraceLine>
         </TraceCollapsibleTrigger>
@@ -109,7 +113,15 @@ function ToolRow({ part, active, animated }: { part: ToolPart; active: boolean; 
           )}
         </TraceCollapsibleContent>
       </TraceCollapsible>
-      {part.name === "create_artifact" && part.status === "done" && output && <ArtifactDownload output={output} />}
+      {
+        ["create_artifact", "image_generate", "video_generate", "text_to_speech"].includes(part.name)
+        &&
+        part.status === "done"
+        &&
+        output
+        &&
+        <ArtifactDownload output={output} />
+      }
     </>
   );
 }
@@ -188,7 +200,7 @@ function StepRow({ part, active, latest, animated }: {
   animated: boolean;
 }) {
   if (part.type !== "text" && part.type !== "reasoning" && part.type !== "tool") return null;
-  if (part.type === "tool" && part.name === WEB_SEARCH_TOOL) return <WebSearchTrace part={part} />;
+  if (part.type === "tool" && [WEB_SEARCH_TOOL, "web_search"].includes(part.name)) return <WebSearchTrace part={part} />;
   if (part.type === "tool" && (part.name === "terminal" || typeof part.args.command === "string")) {
     return <TerminalTrace part={part} active={active} />;
   }
@@ -202,7 +214,7 @@ function StepRow({ part, active, latest, animated }: {
     >
       {part.type === "tool" ? <ToolRow part={part} active={active} animated={animated} />
         : part.type === "reasoning" ? <ReasoningRow text={part.text} running={active && latest} animated={animated} />
-        : active && latest ? <StreamingMarkdown content={part.text} /> : <MarkdownContent>{part.text}</MarkdownContent>}
+          : <MarkdownMessageText content={part.text} streaming={active && latest} />}
     </motion.div>
   );
 }
@@ -216,27 +228,32 @@ const AssistantRound = memo(function AssistantRound({ round, active, animated }:
   ));
 });
 
-const ReplyActivity = memo(function ReplyActivity({ rounds, final, pending, activeMessageId, animated }: {
+const AgentWorkActivity = memo(function AgentWorkActivity({ rounds, displayedReply, pending, activeMessageId, animated }: {
   rounds: ChatMessage[];
-  final: ChatMessage | null;
+  displayedReply: ChatMessage | null;
   pending: boolean;
   activeMessageId: string | null;
   animated: boolean;
 }) {
-  const activity = replyActivity(rounds, final);
-  if (!pending && !activity.length) return null;
+  const activity = replyActivity(rounds, displayedReply);
+  if (!activity.length && (!pending || displayedReply)) return null;
 
   return (
     <TraceCollapsible>
       <TraceCollapsibleTrigger className="px-0.5 py-1">
         <TraceLine status={pending ? "running" : undefined}>
           <TraceIcon><ListTree /></TraceIcon>
-          <TraceTitle>{pending ? "Working…" : "Activity"}</TraceTitle>
+          <TraceTitle>{pending && !displayedReply ? "Working…" : "Activity"}</TraceTitle>
         </TraceLine>
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent className="space-y-2">
         {activity.map(round => (
-          <AssistantRound key={round.id} round={round} active={pending && activeMessageId === round.id} animated={animated} />
+          <AssistantRound
+            key={round.id}
+            round={round}
+            active={pending && activeMessageId === round.id}
+            animated={animated}
+          />
         ))}
         {!activity.length && <p className="text-sm">Waiting for activity…</p>}
       </TraceCollapsibleContent>
@@ -256,62 +273,87 @@ export default function ConversationMessages({
 }) {
   const animated = !useReducedMotion();
   const savedRows = useMemo(() => groupChatMessages(messages), [messages]);
-  const rows = liveTurn ? [...savedRows, ...groupChatMessages(liveTurn.messages)] : savedRows;
-  const waitingForReply = isSending && liveTurn?.messages.at(-1)?.role === "user";
+  const ChatMessageRows = liveTurn ? [...savedRows, ...groupChatMessages(liveTurn.messages)] : savedRows;
   const [copied, setCopied] = useState<string | null>(null);
 
   const copyMessage = async (message: ChatMessage) => {
-    try { await navigator.clipboard.writeText(message.content); setCopied(message.id); }
-    catch { setCopied(null); }
+    try {
+      await navigator.clipboard.writeText(message.content);
+      setCopied(message.id);
+    }
+    catch {
+      setCopied(null);
+    }
   };
 
   return (
     <MessageScrollerProvider autoScroll>
       <span role="status" className="sr-only">{isSending ? "Working on reply…" : ""}</span>
       <MessageScroller className="relative h-full min-h-0">
-        <MessageScrollerViewport className="h-full overflow-y-auto overscroll-contain"
-          aria-label="Conversation" aria-busy={isSending}>
+        <MessageScrollerViewport
+          className="h-full overflow-y-auto overscroll-contain"
+          aria-label="Conversation"
+          aria-busy={isSending}
+        >
           <MessageScrollerContent className="mx-auto flex w-full max-w-4xl flex-col gap-0 px-4 py-8 sm:px-6">
-            {rows.map((row, index) => {
+            {ChatMessageRows.map((messageRow, index) => {
               const pending = index >= savedRows.length;
               const rowClass = "min-w-0 w-full" + (index === 0 ? "" : " mt-8");
-              if (row.kind === "user") {
+
+              // user message
+              if (messageRow.kind === "user") {
                 return (
-                  <MessageScrollerItem key={row.id} messageId={row.id} scrollAnchor aria-label="Your message" className={rowClass}>
-                    <motion.div initial={pending && animated ? { opacity: 0, y: 4 } : false}
-                      animate={{ opacity: 1, y: 0 }} transition={{ duration: animated ? 0.2 : 0 }}>
-                      <Message align="end">
-                        <Bubble align="end" variant="muted">
-                          <BubbleContent className="flex flex-col gap-2 whitespace-pre-wrap px-4 py-2.5 text-[15px] leading-6">
-                            {row.message.parts.map((part, index) => part.type === "text" ? <span key={index}>{part.text}</span>
-                              : part.type === "file" || part.type === "image" ? (
-                                <Attachment key={index} size="sm">
-                                  <AttachmentMedia><FileTextIcon /></AttachmentMedia>
-                                  <AttachmentContent><AttachmentTitle>{part.filename}</AttachmentTitle></AttachmentContent>
-                                </Attachment>
-                              ) : null)}
-                          </BubbleContent>
-                        </Bubble>
-                      </Message>
-                    </motion.div>
+                  <MessageScrollerItem key={messageRow.id} messageId={messageRow.id} scrollAnchor aria-label="Your message" className={rowClass}>
+                    <Message align="end">
+                      <Bubble align="end" variant="muted">
+                        <BubbleContent className="flex flex-col gap-2">
+                          {messageRow.message.parts.map((part, index) => part.type === "text" ? (
+                            <MarkdownMessageText key={index} content={part.text} />
+                          ) : part.type === "file" || part.type === "image" ? (
+                            <Attachment key={index} size="sm">
+                              <AttachmentMedia>
+                                <FileTextIcon />
+                              </AttachmentMedia>
+                              <AttachmentContent>
+                                <AttachmentTitle>
+                                  {part.filename}
+                                </AttachmentTitle>
+                              </AttachmentContent>
+                            </Attachment>
+                          ) : null)}
+                          {!messageRow.message.parts.some(part => part.type === "text") && messageRow.message.content && (
+                            <MarkdownMessageText content={messageRow.message.content} />
+                          )}
+                        </BubbleContent>
+                      </Bubble>
+                    </Message>
                   </MessageScrollerItem>
                 );
               }
 
-              const final = savedFinalReply(row.rounds, pending);
+              const displayedReply = savedFinalReply(messageRow.rounds, false);
+              const final = pending ? null : displayedReply;
               return (
-                <MessageScrollerItem key={row.id} messageId={row.id} aria-label={assistant.name + " message"} className={rowClass}>
+                <MessageScrollerItem key={messageRow.id} messageId={messageRow.id} aria-label={assistant.name + " message"} className={rowClass}>
                   <Message align="start" className="group/assistant-message">
-                    <div className="flex min-w-0 flex-col gap-2">
-                      <div className="flex items-center gap-2 text-xs font-medium">
-                        <AgentAvatar agent={assistant} className="size-6" />{assistant.name}
-                      </div>
-                      <ReplyActivity rounds={row.rounds} final={final} pending={pending} animated={animated}
-                        activeMessageId={pending ? liveTurn?.activeMessageId ?? null : null} />
-                      {final && <ReplyMarkdown>{final.content}</ReplyMarkdown>}
+                    <div className="flex w-full min-w-0 flex-col gap-2">
+                      <AgentWorkActivity
+                        rounds={messageRow.rounds}
+                        displayedReply={displayedReply}
+                        pending={pending}
+                        animated={animated}
+                        activeMessageId={pending ? liveTurn?.activeMessageId ?? null : null}
+                      />
+                      {displayedReply && (
+                        <MarkdownMessageText
+                          key={displayedReply.id}
+                          content={displayedReply.content}
+                          streaming={pending && liveTurn?.activeMessageId === displayedReply.id}
+                        />
+                      )}
                     </div>
                   </Message>
-                  {final && (
+                  {/* {final && (
                     <MessageFooter className="mt-2 flex items-center gap-0.5 px-0 text-muted-foreground">
                       <Button type="button" variant="ghost" size="icon-xs" onClick={() => void copyMessage(final)}
                         aria-label="Copy response" className="rounded-md text-muted-foreground hover:text-foreground"
@@ -320,19 +362,14 @@ export default function ConversationMessages({
                       </Button>
                       {onBranch && <Button type="button" variant="ghost" size="xs" disabled={branchDisabled}
                         onClick={() => onBranch(final.id)} title="Branch from this reply">
-                        <GitBranch className="size-3.5" />Branch
+                        <GitBranch className="size-3.5" />
                       </Button>}
                     </MessageFooter>
-                  )}
+                  )} */}
                 </MessageScrollerItem>
               );
             })}
-            {waitingForReply && (
-              <TraceLine status="running" className="mt-8" aria-hidden="true">
-                <TraceIcon><ListTree /></TraceIcon>
-                <TraceTitle>Working…</TraceTitle>
-              </TraceLine>
-            )}
+
           </MessageScrollerContent>
         </MessageScrollerViewport>
         <MessageScrollerButton aria-label="Scroll to latest message" />

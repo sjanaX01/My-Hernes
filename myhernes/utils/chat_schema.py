@@ -86,6 +86,9 @@ class TerminalApprovalData(EventData):
     command: str
     cwd: str
     timeout: int
+    tool: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    question: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    choices: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ToolEndData(EventData):

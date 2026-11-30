@@ -1,4 +1,7 @@
 import json
+import asyncio
+import time
+from threading import Event
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -11,7 +14,9 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 
 from api.v1 import api
-from config import Settings
+from myhernes.config import Settings
+from myhernes.config import config
+from myhernes.gateway import telegram
 import main
 from myhernes.core.session import load_session, session_turn_lock
 from myhernes.providers.base import ChatProvider
@@ -19,6 +24,7 @@ from myhernes.providers.base import ChatProvider
 
 class CompletionApiTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(api.app, "middleware_stack", None))
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.agent_path = Path(temp.name) / "agents" / "agent.json"
@@ -53,6 +59,53 @@ class CompletionApiTests(unittest.TestCase):
             "id": "user-1", "provider_id": "local_test", "model_id": "test-model",
             "content": [{"type": "text", "text": "Hi"}],
         }
+
+    def test_telegram_owner_switches_models_and_receives_one_saved_turn(self):
+        self.enterContext(patch.object(config, "directory", self.agent_path.parent / "private"))
+        config.set("telegram", {"owner_id": 73, "token": "123:fixture"})
+        catalog = {"providers": [{"provider_id": "local_test", "configured": True, "models": [
+            {"id": "test-model"},
+        ]}]}
+        self.enterContext(patch.dict(api._PROVIDERS_CACHE, data=catalog, timestamp=time.time()))
+        drained = Event()
+        delivered = []
+        def transport(token, method, payload):
+            if method == "sendMessage":
+                self.assertEqual(payload["chat_id"], 73)
+                delivered.append(payload["text"])
+                return {}
+            if payload["offset"] == 0:
+                return [
+                    {"update_id": i, "message": {"message_id": i, "from": {"id": sender},
+                     "chat": {"type": kind, "id": sender}, "text": text}}
+                    for i, (sender, kind, text) in enumerate([
+                        (11, "private", "unauthorized"), (73, "group", "group message"),
+                        (73, "private", "/model local_test test-model"), (73, "private", "/settings"),
+                        (73, "private", "Hello!"),
+                    ], 1)
+                ]
+            drained.set()
+            return []
+
+        async def exercise():
+            worker = asyncio.create_task(telegram.poll(api.app, "unit-test-token-that-never-leaves-tests"))
+            try:
+                self.assertTrue(await asyncio.to_thread(drained.wait, 10))
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+        from myhernes.providers.base import ModelInfo
+        catalog["providers"][0]["models"] = [ModelInfo(id="test-model", name="Test")]
+        with patch.object(telegram, "telegram_call", side_effect=transport):
+            asyncio.run(exercise())
+        self.assertEqual(len(delivered), 3)
+        self.assertIn("local_test / test-model", delivered[1])
+        self.assertEqual(delivered[-1], "Hello there")
+        self.assertEqual(config.get("telegram")["offset"], 6)
+        session_id = self.client.get("/v1/sessions").json()["sessions"][0]["session_id"]
+        saved = load_session(session_id)
+        self.assertEqual((saved.provider_id, saved.model), ("local_test", "test-model"))
+        self.assertEqual([m.id for m in saved.messages if m.type == "human"], ["telegram-123-73-5"])
 
     def test_agent_tools_run_and_artifact_is_downloadable_after_reload(self):
         names = ["memory", "plan", "delegate_tasks", "create_artifact"]
@@ -239,11 +292,10 @@ class CompletionApiTests(unittest.TestCase):
         first = old.json()
         built_in = first["agent_id"]
 
-        path = api.SESSION_DIRECTORY / (first["session_id"] + ".json")
-        saved = json.loads(path.read_text(encoding="utf-8"))
+        saved, _ = api.session_store.read(api.SESSION_DIRECTORY, first["session_id"])
         saved.pop("agent_id")
         saved.pop("model_override")
-        path.write_text(json.dumps(saved), encoding="utf-8")
+        api.session_store.save(api.SESSION_DIRECTORY, saved)
 
         favorite = self.client.post("/v1/create_agent", json={
             "name": "Custom default", "provider": "local_test", "model": "custom-model", "tools": ["memory"],

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ConversationView } from "@/components/conversation/conversation-view";
+import { ConversationView } from "@/components/conversation/view";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { Plus, X } from "lucide-react";

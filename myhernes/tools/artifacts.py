@@ -20,6 +20,7 @@ _ARTIFACT_ID = re.compile(r"[0-9a-f]{32}")
 _FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.\-]*")
 _RESERVED_STEM = re.compile(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", re.IGNORECASE)
 _TEXT_SUFFIXES = {".txt", ".md", ".json", ".csv", ".tsv"}
+_MEDIA_SUFFIXES = {".png", ".mp3", ".wav", ".mp4"}
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS artifacts (
     id TEXT NOT NULL PRIMARY KEY,
@@ -39,13 +40,13 @@ def _database_path() -> Path:
     return tool_data_root() / "artifacts.sqlite3"
 
 
-def _valid_filename(filename: str) -> bool:
+def _valid_filename(filename: str, suffixes: set[str] = _TEXT_SUFFIXES) -> bool:
     stem = filename.split(".", 1)[0].rstrip()
     return (
         len(filename) <= MAX_FILENAME_LENGTH
         and _FILENAME.fullmatch(filename) is not None
         and _RESERVED_STEM.fullmatch(stem) is None
-        and Path(filename).suffix.lower() in _TEXT_SUFFIXES
+        and Path(filename).suffix.lower() in suffixes
     )
 
 
@@ -69,7 +70,7 @@ def read_artifact(artifact_id: str) -> TextArtifact | None:
     if row is None:
         return None
     filename, content = row
-    if not isinstance(filename, str) or not _valid_filename(filename) or not isinstance(content, bytes):
+    if not isinstance(filename, str) or not _valid_filename(filename, _TEXT_SUFFIXES | _MEDIA_SUFFIXES) or not isinstance(content, bytes):
         return None
     return TextArtifact(filename, content)
 
@@ -89,6 +90,17 @@ def _store_artifact(filename: str, content: bytes) -> str:
             if inserted.rowcount == 1:
                 return artifact_id
     raise ToolException("Could not allocate an artifact ID.")
+
+
+def store_media_artifact(filename: str, content: bytes) -> str:
+    if not _valid_filename(filename, _MEDIA_SUFFIXES) or not 0 < len(content) <= 16 * 1024 * 1024:
+        raise ToolException("The generated media could not be stored.")
+    try:
+        identifier = _store_artifact(filename, content)
+    except (OSError, sqlite3.Error):
+        raise ToolException("Could not save the generated media.") from None
+    return json.dumps({"id": identifier, "filename": filename,
+                       "download_path": f"/api/workspace/v1/artifacts/{identifier}"})
 
 
 class CreateArtifactInput(BaseModel):

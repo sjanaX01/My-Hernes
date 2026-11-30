@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.tools import tool
 
-from config import Settings
+from myhernes.config import Settings
 from myhernes.core.agent import AIAgent
 from myhernes.providers.base import ChatProvider
 from myhernes.core.session import ChatSession, load_session

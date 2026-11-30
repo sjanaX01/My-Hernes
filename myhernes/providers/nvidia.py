@@ -1,3 +1,4 @@
+import httpx
 from langchain.chat_models import init_chat_model
 
 from .base import ChatProvider, ModelInfo
@@ -12,6 +13,14 @@ class NvidiaProvider(ChatProvider):
     name = "NVIDIA"
     base_url = "https://integrate.api.nvidia.com/v1"
     env_key = "NVIDIA_API_KEY"
+
+    @classmethod
+    def _connection_request(cls, key, endpoint):
+        # The model catalog is public. A one-token inference request checks the key.
+        return httpx.post(f"{cls.base_url}/chat/completions", headers={"Authorization": f"Bearer {key}"},
+                          json={"model": "nvidia/llama-3.1-nemotron-safety-guard-8b-v3",
+                                "messages": [{"role": "user", "content": "Connection test"}], "max_tokens": 1},
+                          timeout=15)
 
     def __init__(self, model_name: str) -> None:
         super().__init__(model_name)

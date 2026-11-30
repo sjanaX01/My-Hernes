@@ -1,24 +1,25 @@
 "use client";
 
 import { useEffect, useId, useState, type ReactNode, type RefObject } from "react";
-import { Bot, Cpu, RefreshCw, Search, Settings2, UserRound } from "lucide-react";
+import { Bot, Cpu, Search, Send } from "lucide-react";
+import { TelegramSettings } from "@/components/settings/telegram-settings";
 import ModelPicker from "@/components/models/model-picker";
-import { previewModels } from "@/components/models/preview-models";
-import { ProviderLogo } from "@/components/models/provider-logo";
 import { AgentEditorDialog } from "@/components/agents/agent-editor-dialog";
 import { AgentDataSettings } from "@/components/settings/agent-data-settings";
-import { AccountConnections } from "@/components/settings/provider-connections";
+import { ProviderConnections } from "@/components/settings/provider-connections";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
-import { fetchAgentRegistry, saveDefaultAgent, type Agent, type AgentRegistry, type ModelSelection } from "@/lib/api";
+import {
+  fetchAgentRegistry, fetchProviders, saveDefaultAgent, updateAgent,
+  type Agent, type AgentRegistry, type ModelSelection, type ProvidersResponse,
+} from "@/lib/api";
 
 const sections = [
-  { id: "general", label: "General", icon: Settings2, description: "Set your workspace theme and chat keyboard shortcut.", keywords: "appearance theme light dark system conversations shortcut enter keyboard" },
   { id: "models", label: "Models", icon: Cpu, description: "Choose a default model and see the provider connections.", keywords: "provider gemini nvidia codex claude llm default" },
   { id: "agents", label: "Agents", icon: Bot, description: "Choose the default agent and manage each agent’s files and memory.", keywords: "assistants bots avatars tools default memory shared workspace" },
-  { id: "profile", label: "Profile", icon: UserRound, description: "Manage your name in this workspace.", keywords: "account display name personal" },
+  { id: "telegram", label: "Telegram", icon: Send, description: "Chat privately with your default agent and switch models from Telegram.", keywords: "connector bot settings" },
 ] as const;
 
 type SectionId = (typeof sections)[number]["id"];
@@ -120,11 +121,55 @@ function DefaultAgentSettings() {
   );
 }
 
-export function SettingsPanel({ initialSection = "general" }: { initialSection?: SectionId }) {
-  const fieldId = useId();
+function ModelSettings() {
+  const [catalog, setCatalog] = useState<ProvidersResponse | null>(null);
+  const [agent, setAgent] = useState<Agent | null>(null);
+  const [refreshCount, setRefreshCount] = useState(0);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    Promise.all([fetchProviders(controller.signal, refreshCount > 0), fetchAgentRegistry(controller.signal)])
+      .then(([providers, registry]) => {
+        if (controller.signal.aborted) return;
+        setCatalog(providers);
+        setAgent(registry.agents.find(profile => profile.id === registry.default_agent_id) ?? null);
+        setError("");
+      })
+      .catch(reason => {
+        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not load models.");
+      });
+    return () => controller.abort();
+  }, [refreshCount]);
+
+  function refresh() {
+    setRefreshCount(current => current + 1);
+  }
+
+  async function changeModel(selection: ModelSelection) {
+    if (!agent) return false;
+    const updated = await updateAgent(agent.id, { provider: selection.provider_id, model: selection.model });
+    setAgent(updated);
+    window.dispatchEvent(new Event("myhernes:default-agent-changed"));
+  }
+
+  return <>
+    <SettingsGroup title="Default model">
+      <SettingsRow title="Model & provider" description={agent ? `Used by ${agent.name}.` : "Choose a model for the default agent."}>
+        <div className="w-full rounded-lg border border-border bg-background px-1 sm:w-52">
+          <ModelPicker catalog={catalog} selection={agent && { provider_id: agent.provider, model: agent.model }}
+            loading={!catalog && !error} error={error}
+            onSelect={(provider, model) => changeModel({ provider_id: provider.provider_id, model: model.id })} />
+        </div>
+      </SettingsRow>
+    </SettingsGroup>
+    <SettingsGroup title="Provider connections"><ProviderConnections onChange={refresh} /></SettingsGroup>
+  </>;
+}
+
+export function SettingsPanel({ initialSection = "models" }: { initialSection?: SectionId }) {
   const [section, setSection] = useState<SectionId>(initialSection);
   const [query, setQuery] = useState("");
-  const [selection, setSelection] = useState<ModelSelection | null>(null);
   const filtered = sections.filter(item => `${item.label} ${item.keywords}`.toLowerCase().includes(query.trim().toLowerCase()));
   const active = filtered.find(item => item.id === section) ?? filtered[0];
 
@@ -157,60 +202,8 @@ export function SettingsPanel({ initialSection = "general" }: { initialSection?:
             <h1 className="pr-8 text-2xl font-semibold tracking-tight sm:text-3xl">{active.label}</h1>
             <p className="mt-2 mb-7 text-sm leading-6 text-muted-foreground">{active.description}</p>
             <div className="space-y-7">
-              {active.id === "general" && <>
-                <SettingsGroup title="Appearance">
-                  <SettingsRow id={`${fieldId}-theme`} title="Theme" description="Choose a theme or follow your device settings.">
-                    <NativeSelect id={`${fieldId}-theme`} defaultValue="dark" className="w-full sm:w-52">
-                      <NativeSelectOption value="dark">Dark</NativeSelectOption>
-                      <NativeSelectOption value="light">Light</NativeSelectOption>
-                      <NativeSelectOption value="system">System</NativeSelectOption>
-                    </NativeSelect>
-                  </SettingsRow>
-                </SettingsGroup>
-                <SettingsGroup title="Conversations">
-                  <SettingsRow id={`${fieldId}-shortcut`} title="Send shortcut" description="Choose a keyboard shortcut to preview.">
-                    <NativeSelect id={`${fieldId}-shortcut`} defaultValue="enter" className="w-full sm:w-52">
-                      <NativeSelectOption value="enter">Enter</NativeSelectOption>
-                      <NativeSelectOption value="mod-enter">Ctrl / ⌘ + Enter</NativeSelectOption>
-                    </NativeSelect>
-                  </SettingsRow>
-                  <SettingsRow title="Default model" description="Preview the model selector.">
-                    <Button type="button" variant="outline" onClick={() => changeSection("models")}>Manage models</Button>
-                  </SettingsRow>
-                </SettingsGroup>
-              </>}
-              {active.id === "profile" && <SettingsGroup title="Personal details">
-                <SettingsRow id={`${fieldId}-name`} title="Display name" description="Preview the name field for your profile.">
-                  <Input id={`${fieldId}-name`} placeholder="Your name" maxLength={80} className="w-full rounded-lg sm:w-52" />
-                </SettingsRow>
-              </SettingsGroup>}
-              {active.id === "models" && <>
-                <SettingsGroup title="Default model">
-                  <SettingsRow title="Model & provider" description="Browse example models.">
-                    <div className="w-full rounded-lg border border-border bg-background px-1 sm:w-52">
-                      <ModelPicker catalog={previewModels} selection={selection} triggerLabel={selection ? undefined : "Server default"}
-                        onSelect={setSelection} preview />
-                    </div>
-                  </SettingsRow>
-                  {selection && <div className="flex justify-end pt-3">
-                    <Button type="button" variant="ghost" size="sm" onClick={() => setSelection(null)}>Use server default</Button>
-                  </div>}
-                </SettingsGroup>
-                <SettingsGroup title="Connect an account"><AccountConnections /></SettingsGroup>
-                <SettingsGroup title="Provider connections">
-                  <div className="flex items-center justify-between gap-3 pb-4">
-                    <p className="text-sm text-muted-foreground">Example providers.</p>
-                    <Button type="button" variant="outline" size="sm" disabled><RefreshCw /> Refresh</Button>
-                  </div>
-                  {previewModels.providers.map(provider => (
-                    <div key={provider.provider_id} className="flex items-center gap-4 py-3 last:pb-0">
-                      <ProviderLogo id={provider.provider_id} />
-                      <p className="min-w-0 flex-1 text-sm font-medium">{provider.name}</p>
-                      <p className="text-xs text-muted-foreground">Preview</p>
-                    </div>
-                  ))}
-                </SettingsGroup>
-              </>}
+              {active.id === "telegram" && <SettingsGroup title="Bot connection"><TelegramSettings /></SettingsGroup>}
+              {active.id === "models" && <ModelSettings />}
               {active.id === "agents" && <DefaultAgentSettings />}
             </div>
           </> : <div className="flex h-full flex-col items-center justify-center text-center">
@@ -234,7 +227,7 @@ export function SettingsDialog({ open, onOpenChange, returnFocus }: {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent finalFocus={returnFocus} className="flex h-[min(720px,calc(100dvh-1.5rem))] w-[calc(100%-1.5rem)] max-w-4xl gap-0 overflow-hidden rounded-2xl p-0 shadow-2xl sm:h-[min(720px,calc(100dvh-3rem))] sm:w-[calc(100%-5rem)] sm:max-w-4xl [&>[data-slot=dialog-close]]:z-10">
         <DialogTitle className="sr-only">Settings</DialogTitle>
-        <DialogDescription className="sr-only">Preview workspace settings.</DialogDescription>
+        <DialogDescription className="sr-only">Manage agents, models and connections.</DialogDescription>
         <SettingsPanel />
       </DialogContent>
     </Dialog>

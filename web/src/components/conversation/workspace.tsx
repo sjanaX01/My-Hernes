@@ -1,14 +1,17 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { AgentEditorDialog } from "@/components/agents/agent-editor-dialog";
 import { fetchAgentRegistry, type Agent } from "@/lib/api";
 
+type ConversationSelection = { agentId: string | null; sessionId: string | null };
+
 type AgentCollection = {
   agents: Agent[];
-  defaultAgentId: string | null;
+  activeAgent: Agent | null;
   builtInAgentId: string | null;
-  legacyApi: boolean;
+  conversation: ConversationSelection;
+  setConversation: Dispatch<SetStateAction<ConversationSelection>>;
   loading: boolean;
   error: string;
   reload: () => void;
@@ -17,15 +20,16 @@ type AgentCollection = {
 
 const AgentContext = createContext<AgentCollection | null>(null);
 
-export function ConversationWorkspace({ children }: { children: ReactNode }) {
+export function AgentWorkspace({ children }: { children: ReactNode }) {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [defaultAgentId, setDefaultAgentId] = useState<string | null>(null);
   const [builtInAgentId, setBuiltInAgentId] = useState<string | null>(null);
-  const [legacyApi, setLegacyApi] = useState(false);
+  const [conversation, setConversation] = useState<ConversationSelection>({ agentId: null, sessionId: null });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const [editor, setEditor] = useState<{ agent?: Agent } | null>(null);
+  const activeAgent = agents.find(agent => agent.id === (conversation.agentId ?? defaultAgentId)) ?? null;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -37,7 +41,6 @@ export function ConversationWorkspace({ children }: { children: ReactNode }) {
       setAgents(result.agents);
       setDefaultAgentId(result.default_agent_id);
       setBuiltInAgentId(result.built_in_agent_id);
-      setLegacyApi(result.default_agent_id === null);
       setError("");
     }).catch(reason => {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not load agents.");
@@ -65,16 +68,21 @@ export function ConversationWorkspace({ children }: { children: ReactNode }) {
   }
 
   return (
-    <AgentContext.Provider value={{ agents, defaultAgentId, builtInAgentId, legacyApi, loading, error, reload, edit: agent => setEditor({ agent }) }}>
+    <AgentContext.Provider value={{ agents, activeAgent, builtInAgentId, conversation, setConversation, loading, error, reload, edit: agent => setEditor({ agent }) }}>
       {children}
-      {editor && <AgentEditorDialog open agent={editor.agent} onSaved={saved}
-        onOpenChange={open => { if (!open) setEditor(null); }} />}
+      {editor &&
+        <AgentEditorDialog
+          open
+          agent={editor.agent}
+          onSaved={saved}
+          onOpenChange={open => { if (!open) setEditor(null); }}
+        />}
     </AgentContext.Provider>
   );
 }
 
 export function useConversationAgents() {
-  const collection = useContext(AgentContext);
-  if (!collection) throw new Error("ConversationWorkspace is missing.");
-  return collection;
+  const allAgents = useContext(AgentContext);
+  if (!allAgents) throw new Error("ConversationWorkspace is missing.");
+  return allAgents;
 }

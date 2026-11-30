@@ -2,7 +2,6 @@ import httpx
 from langchain.chat_models import init_chat_model
 
 from .base import ChatProvider, ModelInfo
-from .auth.credential_store import read_record
 from .registry import register
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -15,12 +14,9 @@ class AnthropicProvider(ChatProvider):
     env_key = "ANTHROPIC_API_KEY"
 
     @classmethod
-    def get_api_key(cls):
-        return read_record("anthropic").get("key") or super().get_api_key()
-
-    @classmethod
-    def is_configured(cls):
-        return bool(cls.get_api_key())
+    def _connection_request(cls, key, endpoint):
+        return httpx.get(f"{cls.base_url}/models", params={"limit": 1},
+                         headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=12)
 
     def __init__(self, model_name: str) -> None:
         super().__init__(model_name)

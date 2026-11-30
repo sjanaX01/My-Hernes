@@ -5,7 +5,7 @@ import sqlite3
 import threading
 from contextlib import closing
 from datetime import datetime, timezone
-from uuid import UUID
+from myhernes.core import session_store
 
 from myhernes.core.session import load_session, primary_session_id
 from myhernes.utils.chat_schema import message_text
@@ -41,15 +41,10 @@ def _sync(db, directory):
         name TEXT, messages INTEGER, provider TEXT, model TEXT, agent TEXT,
         last_reply TEXT, replied_at INTEGER)""")
     existing = {row[0]: row[1:] for row in db.execute("SELECT id, modified, size FROM summary")}
-    for path in directory.glob("*.json"):
-        try:
-            identifier = str(UUID(path.stem))
-            if identifier != path.stem:
-                continue
-            stat = path.stat()
-        except (ValueError, OSError):
+    for identifier, modified, size in session_store.entries(directory):
+        if not session_store.is_canonical_uuid(identifier):
             continue
-        stamp = (stat.st_mtime_ns, stat.st_size)
+        stamp = (modified, size)
         if tuple(existing.pop(identifier, ())) == stamp:
             continue
         try:

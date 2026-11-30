@@ -1,0 +1,176 @@
+@layer components {
+  .markdown-body {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    color: var(--foreground);
+    font-size: 0.9375rem;
+    line-height: 1.65;
+    overflow-wrap: anywhere;
+  }
+
+  .markdown-block {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .markdown-block + .markdown-block {
+    margin-block-start: 0.8rem;
+  }
+
+  .markdown-block + .markdown-block:has(> :is(h1, h2, h3, h4, h5, h6)) {
+    margin-block-start: 1.15rem;
+  }
+
+  .markdown-body :is(h1, h2, h3, h4, h5, h6) {
+    font-weight: 650;
+    line-height: 1.3;
+  }
+
+  .markdown-body h1 { font-size: 1.5rem; }
+  .markdown-body h2 { font-size: 1.25rem; }
+  .markdown-body h3 { font-size: 1.125rem; }
+  .markdown-body h4 { font-size: 1rem; }
+  .markdown-body h5,
+  .markdown-body h6 { font-size: inherit; }
+  .markdown-body h6 { color: var(--muted-foreground); }
+
+  .markdown-body :is(ul, ol) {
+    padding-inline-start: 1.55em;
+  }
+
+  .markdown-body ul { list-style: disc outside; }
+  .markdown-body ol { list-style: decimal outside; }
+  .markdown-body ul ul { list-style-type: circle; }
+  .markdown-body ul ul ul { list-style-type: square; }
+
+  .markdown-body li + li {
+    margin-block-start: 0.38em;
+  }
+
+  .markdown-body li::marker {
+    color: var(--muted-foreground);
+  }
+
+  .markdown-body li :is(ul, ol) {
+    margin-block-start: 0.3em;
+  }
+
+  .markdown-body :is(li, blockquote) > * + :is(p, blockquote, pre, hr, h1, h2, h3, h4, h5, h6, div) {
+    margin-block-start: 0.65em;
+  }
+
+  .markdown-body .markdown-task {
+    list-style-type: none;
+  }
+
+  .markdown-checkbox {
+    inline-size: 0.9em;
+    block-size: 0.9em;
+    margin-inline-end: 0.45em;
+    vertical-align: -0.06em;
+    accent-color: var(--primary);
+  }
+
+  .markdown-body blockquote {
+    border-inline-start: 3px solid var(--border);
+    padding-inline-start: 0.9em;
+    color: var(--muted-foreground);
+  }
+
+  .markdown-body hr {
+    border-block-start: 1px solid var(--border);
+  }
+
+  .markdown-body a {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  .markdown-body a:hover {
+    text-decoration-thickness: 2px;
+  }
+
+  .markdown-body img {
+    display: inline-block;
+    max-inline-size: 100%;
+    block-size: auto;
+    border-radius: var(--radius-md);
+    vertical-align: middle;
+  }
+
+  .markdown-body :not(pre) > code:not([data-slot]) {
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, currentColor 7%, transparent);
+    padding: 0.15em 0.35em;
+    font-size: 0.87em;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
+
+  .markdown-code {
+    background: color-mix(in srgb, var(--muted) 45%, var(--background));
+  }
+
+  .markdown-code-header {
+    border-block-end: 1px solid var(--border);
+    padding-block: 0.35rem;
+  }
+
+  .markdown-code pre {
+    overflow-wrap: normal;
+    scrollbar-width: thin;
+  }
+
+  .markdown-table-scroll,
+  .markdown-math-scroll {
+    max-inline-size: 100%;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .markdown-table-scroll {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .markdown-table-scroll:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  .markdown-body table {
+    inline-size: max-content;
+    min-inline-size: 100%;
+    font-size: 0.9em;
+  }
+
+  .markdown-body :is(th, td) {
+    max-inline-size: 22rem;
+    padding: 0.5em 0.85em;
+    vertical-align: top;
+  }
+
+  .markdown-body th {
+    background: var(--muted);
+    font-weight: 600;
+  }
+
+  .markdown-body td {
+    border-block-start: 1px solid var(--border);
+  }
+
+  .markdown-literal {
+    white-space: pre-wrap;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .markdown-body[data-streaming] > .markdown-block {
+      animation: markdown-reveal 150ms ease-out both;
+    }
+  }
+
+  @keyframes markdown-reveal {
+    from { opacity: 0.55; }
+    to { opacity: 1; }
+  }
+}

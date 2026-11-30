@@ -11,6 +11,7 @@ class OpenRouterProvider(ChatProvider):
     name = "OpenRouter"
     base_url = "https://openrouter.ai/api/v1"
     env_key = "OPENROUTER_API_KEY"
+    connection_path = "/key"
 
     def __init__(self, model_name: str) -> None:
         super().__init__(model_name)

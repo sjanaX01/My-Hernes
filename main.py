@@ -1,26 +1,27 @@
-import json
 import os
 import logging as log
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from threading import RLock
 from typing import Callable
 from uuid import uuid4
 
 from myhernes.providers.base import ChatProvider
 from myhernes.providers.registry import get_provider
+from myhernes.tools.clarify import ClarifyTool
+from myhernes.tools.utils.approved import ApprovedTool
 from myhernes.tools.utils.registry import HOST_ONLY_TOOL_NAMES, SAFE_DEFAULT_TOOL_NAMES, ToolRegistry, registry
 from myhernes.core.agent import AIAgent
 
 # imports register the tools into `registry` (import side effect)
 
-from config import Settings as st
+from myhernes.config import ROOT_DIR, Settings as st, config as user_config, initialize_settings, read_json, write_json
 from myhernes.utils.logging_setup import setup_logging
 
 BASE_DIR = os.path.dirname(__file__)
 LOG_DIR = Path(BASE_DIR, "log_dir")
 LOG_DIR.mkdir(parents=True, exist_ok=True)
-AGENT_PATH = Path(os.getenv("MYHERNES_AGENT_PATH") or Path(__file__).resolve().parent / "agent.json")
+AGENT_PATH = os.getenv("MYHERNES_AGENT_PATH")
 AGENT_PROFILE_LOCK = RLock()
 BUILT_IN_AGENT_ID = "myhernes-default"
 
@@ -37,12 +38,14 @@ def generate_agent_id() -> str:
     """Generate a unique agent ID."""
     return str(uuid4().hex[:8])
 
-def _read_agent_config(path: Path) -> dict:
-    try:
-        with path.open(encoding="utf-8") as file:
-            config = json.load(file)
-    except FileNotFoundError:
-        return {"agent": []}
+def _read_agent_config(path: Path | None) -> dict:
+    if path is None:
+        config = user_config.get("agents")
+        if config is None:
+            config = _read_agent_config(ROOT_DIR / "agent.json")
+            _save_agent_config(None, config)
+    else:
+        config = read_json(path) if path.exists() else {"agent": []}
     if not isinstance(config, dict) or not isinstance(config.get("agent"), list):
         raise ValueError(f'{path} must contain an object with an "agent" list')
     ids: set[str] = set()
@@ -58,26 +61,27 @@ def _read_agent_config(path: Path) -> dict:
     return config
 
 
-def _save_agent_config(path: Path, config: dict) -> None:
-    temporary_path = None
-    try:
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
-            temporary_path = Path(file.name)
-            json.dump(config, file, indent=2, ensure_ascii=False)
-            file.write("\n")
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(temporary_path, path)
-        temporary_path = None
-    finally:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
+def _save_agent_config(path: Path | None, config: dict) -> None:
+    if path is None:
+        user_config.set("agents", config)
+    else:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_json(path, config)
+
+
+@contextmanager
+def _agent_store(path: Path | str | None):
+    override = path or AGENT_PATH
+    resolved = Path(override) if override else None
+    with AGENT_PROFILE_LOCK, user_config.lock() if resolved is None else nullcontext():
+        yield resolved
 
 
 def read_agent_registry(*, path: Path | str | None = None) -> dict:
     """Load profiles and add the built-in agent to old or new stores once."""
-    path = Path(path or AGENT_PATH)
-    with AGENT_PROFILE_LOCK:
+    with _agent_store(path) as path:
+        if path is None:
+            initialize_settings()
         config = _read_agent_config(path)
         if "built_in_agent_id" in config and "default_agent_id" in config:
             return config
@@ -96,14 +100,12 @@ def read_agent_registry(*, path: Path | str | None = None) -> dict:
             })
             config["built_in_agent_id"] = built_in_id
         config.setdefault("default_agent_id", config["built_in_agent_id"])
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         _save_agent_config(path, config)
         return config
 
 
 def set_default_agent(agent_id: str, *, path: Path | str | None = None) -> str:
-    path = Path(path or AGENT_PATH)
-    with AGENT_PROFILE_LOCK:
+    with _agent_store(path) as path:
         config = _read_agent_config(path)
         if not any(profile["id"] == agent_id for profile in config["agent"]):
             raise KeyError(agent_id)
@@ -115,8 +117,8 @@ def set_default_agent(agent_id: str, *, path: Path | str | None = None) -> str:
 
 def read_agent_profiles(*, path: Path | str | None = None) -> list[dict]:
     """Read saved profiles without requiring any provider credentials."""
-    with AGENT_PROFILE_LOCK:
-        return _read_agent_config(Path(path or AGENT_PATH))["agent"]
+    with _agent_store(path) as path:
+        return _read_agent_config(path)["agent"]
 
 
 def read_agent_profile(agent_id: str, *, path: Path | str | None = None) -> dict:
@@ -127,8 +129,7 @@ def read_agent_profile(agent_id: str, *, path: Path | str | None = None) -> dict
 
 
 def update_agent_profile(agent_id: str, changes: dict, *, path: Path | str | None = None) -> dict:
-    path = Path(path or AGENT_PATH)
-    with AGENT_PROFILE_LOCK:
+    with _agent_store(path) as path:
         config = _read_agent_config(path)
         for profile in config["agent"]:
             if profile["id"] == agent_id:
@@ -139,8 +140,7 @@ def update_agent_profile(agent_id: str, changes: dict, *, path: Path | str | Non
 
 
 def delete_agent_profile(agent_id: str, *, path: Path | str | None = None) -> str:
-    path = Path(path or AGENT_PATH)
-    with AGENT_PROFILE_LOCK:
+    with _agent_store(path) as path:
         config = read_agent_registry(path=path)
         if agent_id == config["built_in_agent_id"]:
             raise BuiltInAgentDeletion(agent_id)
@@ -159,7 +159,19 @@ def _agent_tools(names: list[str], terminal_approval: Callable[[str], bool] | No
     unknown = [name for name in names if name not in available]
     if unknown:
         raise ValueError(f"Unknown tools: {', '.join(unknown)}")
-    tools = ToolRegistry([available[name] for name in names if name not in HOST_ONLY_TOOL_NAMES])
+    tools = ToolRegistry()
+    for name in names:
+        if name in HOST_ONLY_TOOL_NAMES:
+            continue
+        tool = available[name]
+        if isinstance(tool, ApprovedTool):
+            if terminal_approval is None:
+                continue
+            bindings = {"approver": terminal_approval}
+            if isinstance(tool, ClarifyTool):
+                bindings["answer"] = getattr(terminal_approval, "take_response", None)
+            tool = tool.model_copy(update=bindings)
+        tools.register(tool)
     if "terminal" in names and terminal_approval is not None:
         tools.register(available["terminal"].model_copy(update={"workspace_approver": terminal_approval}))
     return tools
@@ -209,12 +221,11 @@ def create_agent(
     path: Path | str | None = None,
     id: str | None = None,
 ) -> AIAgent:
-    """Build an agent, append its configuration to agent.json, and return it.
+    """Build an agent and save its profile in the user configuration.
 
     Tools are registered tool names; None selects the read-only defaults and [] selects none.
-    Provider credentials remain in the environment, outside the saved config.
+    Provider credentials are stored separately from the profile.
     """
-    path = Path(path or AGENT_PATH)
     tool_names = list(dict.fromkeys(tools)) if tools is not None else list(SAFE_DEFAULT_TOOL_NAMES)
     profile = {
         "name": name,
@@ -230,7 +241,7 @@ def create_agent(
         "avatar": avatar,
         "allow_shared_workspace": allow_shared_workspace,
     }
-    with AGENT_PROFILE_LOCK:
+    with _agent_store(path) as path:
         config = _read_agent_config(path)
         existing_ids = {item["id"] for item in config["agent"]}
         if id is not None and id in existing_ids:

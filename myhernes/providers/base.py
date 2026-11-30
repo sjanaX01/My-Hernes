@@ -1,7 +1,7 @@
 import os
 from abc import ABC, abstractmethod
 from typing import ClassVar, Iterator, List, Optional, Sequence, cast
-from dotenv import load_dotenv
+import httpx
 from pydantic import BaseModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.tools import BaseTool
@@ -9,14 +9,12 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.runnables import Runnable
 from langchain_core.language_models.base import LanguageModelInput
 
-load_dotenv()
+from myhernes.config import Settings
+from .auth.credential_store import read_record
 
 import logging
 log = logging.getLogger(__name__)
 
-# ==========================================
-# Pydantic Schemas for API Serialization
-# ==========================================
 
 class ModelInfo(BaseModel):
     id: str
@@ -34,9 +32,6 @@ class ProviderStatus(BaseModel):
 
 
 
-# ==========================================
-# Abstract Base ChatProvider
-# ==========================================
 
 class ChatProvider(ABC):
     # Class-level metadata defined by every subclass
@@ -44,6 +39,8 @@ class ChatProvider(ABC):
     name: ClassVar[str]
     base_url: ClassVar[Optional[str]] = None
     env_key: ClassVar[str]
+    connection_kind: ClassVar[str] = "api_key"
+    connection_path: ClassVar[str] = "/models"
     models: ClassVar[List[ModelInfo]] = []
 
     def __init__(self, model_id: str) -> None:
@@ -55,18 +52,39 @@ class ChatProvider(ABC):
 
     @classmethod
     def is_configured(cls) -> bool:
-        """Dynamically checks .env / os.environ to see if this provider's API key is set."""
-        val = os.getenv(cls.env_key)
-        return bool(val and val.strip() != "")
+        return bool(cls.get_api_key())
 
     @classmethod
     def get_api_key(cls) -> Optional[str]:
-        """Helper to fetch the configured key from environment."""
-        return os.getenv(cls.env_key)
+        key = read_record(cls.id).get("key")
+        if key:
+            return key
+        custom_key = os.getenv(Settings.api_key_env) if cls.id == Settings.provider and Settings.api_key_env else None
+        key = custom_key or os.getenv(cls.env_key)
+        return key.strip() if key and key.strip() else None
+
+    @classmethod
+    def connection_endpoint(cls) -> str | None:
+        return None
+
+    @classmethod
+    def _connection_request(cls, key: str | None, endpoint: str | None) -> httpx.Response:
+        return httpx.get(
+            f"{cls.base_url}{cls.connection_path}", headers={"Authorization": f"Bearer {key}"}, timeout=12,
+        )
+
+    @classmethod
+    def test_connection(cls, key: str | None = None, *, endpoint: str | None = None) -> None:
+        """Check the supplied credentials or the saved connection against the provider."""
+        if cls.connection_kind in {"api_key", "azure"}:
+            key = key if key is not None else cls.get_api_key()
+            if not key:
+                raise ValueError("Enter an API key first.")
+        cls._connection_request(key, endpoint).raise_for_status()
 
     @classmethod
     def to_status(cls) -> ProviderStatus:
-        """Returns provider metadata + live .env configuration status + models."""
+        """Return public provider metadata and models."""
         return ProviderStatus(
             provider_id=cls.id,
             name=cls.name,

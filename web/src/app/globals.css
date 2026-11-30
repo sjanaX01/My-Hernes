@@ -141,41 +141,4 @@
     scrollbar-width: thin;
     scrollbar-color: var(--muted-foreground) transparent;
   }
-  /* Chat markdown rendering (see src/components/markdown-content.tsx) */
-  .markdown-body {
-    @apply text-[15px] leading-relaxed;
-    --tw-prose-body: var(--foreground);
-    --tw-prose-headings: var(--foreground);
-    --tw-prose-bold: var(--foreground);
-    --tw-prose-links: var(--foreground);
-    --tw-prose-code: var(--foreground);
-    --tw-prose-quotes: var(--foreground);
-    --tw-prose-counters: var(--muted-foreground);
-    --tw-prose-bullets: var(--muted-foreground);
-    --tw-prose-quote-borders: var(--border);
-    --tw-prose-hr: var(--border);
-    --tw-prose-th-borders: var(--border);
-    --tw-prose-td-borders: var(--border);
-  }
-  .markdown-body :where(a) {
-    @apply underline underline-offset-4;
-  }
-  .markdown-body :where(code):not(:where(pre code)) {
-    @apply rounded-md bg-muted px-1.5 py-0.5 font-mono text-[0.9em] font-medium;
-  }
-  .markdown-body :where(pre) {
-    @apply overflow-x-auto rounded-lg border border-border bg-muted/50 p-3 text-[13px];
-  }
-  .markdown-body :where(pre code) {
-    @apply bg-transparent p-0 font-medium text-[0.95em];
-  }
-  .markdown-body :where(table) {
-    @apply my-2 block overflow-x-auto;
-  }
-  .markdown-body :where(h1) {
-    @apply text-2xl font-semibold;
-  }
-  .markdown-body :where(h2) {
-    @apply text-xl font-semibold;
-  }
 }

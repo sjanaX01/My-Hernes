@@ -1,9 +1,10 @@
-import os
+from myhernes.config import option
 
 import httpx
 from langchain.chat_models import init_chat_model
 
 from .base import ChatProvider, ModelInfo
+from .auth.credential_store import read_record
 from .registry import register
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -13,24 +14,33 @@ class AzureOpenAIProvider(ChatProvider):
     id = "azure_openai"
     name = "Azure OpenAI"
     env_key = "AZURE_OPENAI_API_KEY"
+    connection_kind = "azure"
 
     @classmethod
-    def _endpoint(cls) -> str | None:
-        return os.getenv("AZURE_OPENAI_ENDPOINT", "").rstrip("/") or None
+    def connection_endpoint(cls) -> str | None:
+        endpoint = read_record(cls.id).get("endpoint") or option("AZURE_OPENAI_ENDPOINT", "")
+        return endpoint.rstrip("/") or None
 
     @classmethod
     def is_configured(cls) -> bool:
-        return bool(cls.get_api_key() and cls._endpoint())
+        return bool(cls.get_api_key() and cls.connection_endpoint())
 
     @classmethod
     def to_status(cls):
         status = super().to_status()
-        status.base_url = cls._endpoint()
+        status.base_url = cls.connection_endpoint()
         return status
+
+    @classmethod
+    def _connection_request(cls, key, endpoint):
+        endpoint = endpoint or cls.connection_endpoint()
+        if not endpoint:
+            raise ValueError("Enter an Azure OpenAI resource URL first.")
+        return httpx.get(f"{endpoint}/openai/v1/models", headers={"api-key": key}, timeout=12)
 
     def __init__(self, model_name: str) -> None:
         super().__init__(model_name)
-        endpoint = self._endpoint()
+        endpoint = self.connection_endpoint()
         if not endpoint:
             raise ValueError("AZURE_OPENAI_ENDPOINT must be set for Azure OpenAI")
         self._model = init_chat_model(
@@ -38,16 +48,20 @@ class AzureOpenAIProvider(ChatProvider):
             model_provider="azure_openai",
             api_key=self.get_api_key(),
             azure_endpoint=endpoint,
-            api_version=os.getenv("AZURE_OPENAI_API_VERSION", "2024-02-01"),
+            azure_deployment=model_name,
+            api_version=option("AZURE_OPENAI_API_VERSION", "2024-02-01"),
         )
 
     @classmethod
     def get_available_models(cls) -> list[ModelInfo]:
+        deployment = read_record(cls.id).get("deployment")
+        if deployment:
+            return [ModelInfo(id=deployment, name=deployment)]
         api_key = cls.get_api_key()
-        endpoint = cls._endpoint()
+        endpoint = cls.connection_endpoint()
         if not api_key or not endpoint:
             return []
-        api_version = os.getenv("AZURE_OPENAI_API_VERSION", "2024-02-01")
+        api_version = option("AZURE_OPENAI_API_VERSION", "2024-02-01")
         response = httpx.get(
             f"{endpoint}/openai/deployments",
             params={"api-version": api_version},

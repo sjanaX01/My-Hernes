@@ -27,7 +27,10 @@ class ToolRegistry:
             content = f"Error: unknown tool '{call['name']}'"
         else:
             try:
-                content = str(tool.invoke(call["args"]))
+                output = tool.invoke(call["args"])
+                content = output if isinstance(output, list) and all(
+                    isinstance(block, dict) and block.get("type") in {"text", "image"} for block in output
+                ) else str(output)
             except ToolException as exc:
                 status = "error"
                 content = str(exc)
